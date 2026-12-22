@@ -81,14 +81,14 @@ public partial class DiagnosticsWindow : Window
         var mode = s.HotkeyMode == HotkeyMode.PushToTalk ? "押している間だけ" : "押すたびに開始・停止";
         bool recordOk = _hotkey?.IsRecordRegistered == true;
         AddRow(StatusPanel, _statusReport, "音声入力のホットキー",
-            $"{s.Hotkey}（{mode}）— " + (recordOk ? "使えます" : "他のアプリが使っているため、登録できていません。設定で別のキーにしてください"),
+            $"{HotkeySpec.Display(s.Hotkey)}（{mode}）— " + (recordOk ? "使えます" : "他のアプリが使っているため、登録できていません。設定で別のキーにしてください"),
             recordOk);
 
         if (s.UndoEnabled)
         {
             bool undoOk = _hotkey?.IsUndoRegistered == true;
             AddRow(StatusPanel, _statusReport, "取り消しのホットキー",
-                $"{s.UndoHotkey} — " + (undoOk ? "使えます" : "他のアプリが使っているため、登録できていません。設定で別のキーにしてください"), undoOk);
+                $"{HotkeySpec.Display(s.UndoHotkey)} — " + (undoOk ? "使えます" : "他のアプリが使っているため、登録できていません。設定で別のキーにしてください"), undoOk);
         }
         else
         {

@@ -40,6 +40,7 @@ public static class WindowBehavior
         }
 
         window.PreviewMouseWheel += OnPreviewMouseWheel;
+        ApplyTextScale(window);
 
         if (key == null) return;
         RestorePlacement(window, key);
@@ -48,6 +49,34 @@ public static class WindowBehavior
             // 閉じるのを取りやめた場合（保存の確認でキャンセル）にも呼ばれるが、位置を覚えるだけなので害はない
             SavePlacement(window, key);
         };
+    }
+
+    /// <summary>
+    /// Windows の「テキストのサイズ」（設定 → アクセシビリティ）に合わせて、画面の中身を拡大する。
+    /// WPF はこの設定に追従しないため、自分で読んで反映する（表示の拡大率には WPF が追従する）。
+    /// </summary>
+    private static void ApplyTextScale(Window window)
+    {
+        double scale = 1;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility");
+            if (key?.GetValue("TextScaleFactor") is int percent)
+                scale = Math.Clamp(percent, 100, 225) / 100.0;
+        }
+        catch
+        {
+            // 読めなければ等倍のまま
+        }
+        if (scale <= 1 || window.Content is not FrameworkElement content) return;
+
+        content.LayoutTransform = new ScaleTransform(scale, scale);
+        // 中身が入りきるように画面も広げる。作業領域からははみ出させない
+        double maxWidth = SystemParameters.WorkArea.Width, maxHeight = SystemParameters.WorkArea.Height;
+        window.MinWidth = Math.Min(window.MinWidth * scale, maxWidth);
+        window.MinHeight = Math.Min(window.MinHeight * scale, maxHeight);
+        window.Width = Math.Min(window.Width * scale, maxWidth);
+        window.Height = Math.Min(window.Height * scale, maxHeight);
     }
 
     private static void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)

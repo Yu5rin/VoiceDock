@@ -63,6 +63,37 @@ public readonly record struct HotkeySpec(ModifierKeys Modifiers, Key Key)
                && key != Key.None;
     }
 
+    /// <summary>画面に出す表記。<see cref="ToString"/> は設定ファイルに保存する形で、「D1」「Return」のような内部の名前を含む。</summary>
+    public string ToDisplayString()
+    {
+        var stored = ToString();
+        return stored[..(stored.LastIndexOf('+') + 1)] + KeyLabel(Key);
+    }
+
+    /// <summary>保存してある表記を、画面に出す表記にする。読めなければそのまま返す。</summary>
+    public static string Display(string text) => TryParse(text, out var spec) ? spec.ToDisplayString() : text;
+
+    private static string KeyLabel(Key key) => key switch
+    {
+        >= Key.D0 and <= Key.D9 => ((char)('0' + (key - Key.D0))).ToString(),
+        >= Key.NumPad0 and <= Key.NumPad9 => "テンキー " + (char)('0' + (key - Key.NumPad0)),
+        Key.Return => "Enter",
+        Key.Escape => "Esc",
+        Key.Back => "Backspace",
+        Key.Capital => "CapsLock",
+        Key.Snapshot => "PrintScreen",
+        Key.Next => "PageDown",
+        Key.Prior => "PageUp",
+        Key.OemPeriod => ".",
+        Key.OemComma => ",",
+        Key.OemMinus => "-",
+        Key.ImeNonConvert => "無変換",
+        Key.ImeConvert => "変換",
+        // ほかの記号キーは、キーボードの配列で刻印が違うため、記号を言い当てない
+        >= Key.Oem1 and <= Key.OemBackslash => $"記号キー（{key}）",
+        _ => key.ToString(),
+    };
+
     public override string ToString()
     {
         var sb = new StringBuilder();

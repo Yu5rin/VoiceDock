@@ -100,6 +100,9 @@ public sealed class SpeechBridgeServer : IDisposable
     /// </summary>
     public event Action<string>? RecognitionModeReported;
 
+    /// <summary>直近の音声入力で使った認識の方式（まだ一度も無ければ null）。設定画面で表示する。</summary>
+    public string? LastRecognitionMode { get; private set; }
+
     public SpeechBridgeServer(LogService log)
     {
         _log = log;
@@ -288,7 +291,10 @@ public sealed class SpeechBridgeServer : IDisposable
                     break;
                 case "mode":
                     if (root.TryGetProperty("value", out var mv))
-                        RecognitionModeReported?.Invoke(mv.GetString() ?? "");
+                    {
+                        LastRecognitionMode = mv.GetString() ?? "";
+                        RecognitionModeReported?.Invoke(LastRecognitionMode);
+                    }
                     break;
                 case "mic":
                     if (root.TryGetProperty("label", out var ml))

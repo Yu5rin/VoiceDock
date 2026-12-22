@@ -137,7 +137,7 @@ public sealed class SettingsService
     /// バックアップから設定を丸ごと置き換える。
     /// 設定ファイルと同じく、危険な値（更新の確認先など）は補正してから適用する。
     /// </summary>
-    public void Restore(AppSettings restored)
+    public void Restore(AppSettings restored, string logMessage = "バックアップから設定を復元しました")
     {
         AppSettings snapshot;
         lock (_sync)
@@ -147,7 +147,7 @@ public sealed class SettingsService
             Save();
             snapshot = Current;
         }
-        _log.Info("バックアップから設定を復元しました");
+        _log.Info(logMessage);
         Changed?.Invoke(snapshot);
         Replaced?.Invoke();
     }

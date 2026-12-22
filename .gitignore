@@ -5,3 +5,7 @@ publish/
 .vs/
 __pycache__/
 *.pyc
+
+# Claude Code の個人設定（各自の環境で作られる）
+.claude/settings.local.json
+.claude/skills/impeccable/scripts/bin/

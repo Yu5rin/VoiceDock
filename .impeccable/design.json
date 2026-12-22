@@ -1,0 +1,414 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-22T18:00:00Z",
+  "title": "Design System: VoiceDock",
+  "extensions": {
+    "colorMeta": {
+      "night-bg": {
+        "role": "neutral",
+        "displayName": "Night",
+        "canonical": "#1b1b1f",
+        "tonalRamp": [
+          "#070708",
+          "#0c0c0e",
+          "#121214",
+          "#161619",
+          "#1b1b1f",
+          "#545457",
+          "#8d8d8f",
+          "#d1d1d2"
+        ]
+      },
+      "panel": {
+        "role": "neutral",
+        "displayName": "Panel",
+        "canonical": "#232328",
+        "tonalRamp": [
+          "#09090a",
+          "#101012",
+          "#17171a",
+          "#1d1d21",
+          "#232328",
+          "#5a5a5e",
+          "#919194",
+          "#d3d3d4"
+        ]
+      },
+      "control": {
+        "role": "neutral",
+        "displayName": "Control",
+        "canonical": "#2b2b31",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#131316",
+          "#1c1c20",
+          "#232328",
+          "#2b2b31",
+          "#606064",
+          "#959598",
+          "#d5d5d6"
+        ]
+      },
+      "control-hover": {
+        "role": "neutral",
+        "displayName": "Control Hover",
+        "canonical": "#37373e",
+        "tonalRamp": [
+          "#0e0e10",
+          "#19191c",
+          "#242428",
+          "#2d2d33",
+          "#37373e",
+          "#69696e",
+          "#9b9b9e",
+          "#d7d7d8"
+        ]
+      },
+      "control-pressed": {
+        "role": "neutral",
+        "displayName": "Control Pressed",
+        "canonical": "#44444c",
+        "tonalRamp": [
+          "#111113",
+          "#1f1f22",
+          "#2c2c31",
+          "#38383e",
+          "#44444c",
+          "#737379",
+          "#a2a2a6",
+          "#dadadb"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#3c3c44",
+        "tonalRamp": [
+          "#0f0f11",
+          "#1b1b1f",
+          "#27272c",
+          "#313138",
+          "#3c3c44",
+          "#6d6d73",
+          "#9e9ea2",
+          "#d8d8da"
+        ]
+      },
+      "control-border": {
+        "role": "neutral",
+        "displayName": "Control Border",
+        "canonical": "#74747f",
+        "tonalRamp": [
+          "#1d1d20",
+          "#343439",
+          "#4b4b53",
+          "#5f5f68",
+          "#74747f",
+          "#97979f",
+          "#bababf",
+          "#e3e3e5"
+        ]
+      },
+      "paper-text": {
+        "role": "neutral",
+        "displayName": "Paper Text",
+        "canonical": "#e8e8ea",
+        "tonalRamp": [
+          "#3a3a3a",
+          "#686869",
+          "#979798",
+          "#bebec0",
+          "#e8e8ea",
+          "#eeeeef",
+          "#f4f4f4",
+          "#fafafb"
+        ]
+      },
+      "sub-text": {
+        "role": "neutral",
+        "displayName": "Sub Text",
+        "canonical": "#a9a9b2",
+        "tonalRamp": [
+          "#2a2a2c",
+          "#4c4c50",
+          "#6e6e74",
+          "#8b8b92",
+          "#a9a9b2",
+          "#bebec5",
+          "#d4d4d8",
+          "#eeeef0"
+        ]
+      },
+      "disabled-text": {
+        "role": "neutral",
+        "displayName": "Disabled Text",
+        "canonical": "#7c7c86",
+        "tonalRamp": [
+          "#1f1f22",
+          "#38383c",
+          "#515157",
+          "#66666e",
+          "#7c7c86",
+          "#9d9da4",
+          "#bebec2",
+          "#e5e5e7"
+        ]
+      },
+      "guide-blue": {
+        "role": "primary",
+        "displayName": "Guide Blue",
+        "canonical": "#6aa5ff",
+        "tonalRamp": [
+          "#1a2940",
+          "#304a73",
+          "#456ba6",
+          "#5787d1",
+          "#6aa5ff",
+          "#8fbcff",
+          "#b4d2ff",
+          "#e1edff"
+        ]
+      },
+      "action-blue": {
+        "role": "primary",
+        "displayName": "Action Blue",
+        "canonical": "#2f6fe0",
+        "tonalRamp": [
+          "#0c1c38",
+          "#153265",
+          "#1f4892",
+          "#275bb8",
+          "#2f6fe0",
+          "#6393e8",
+          "#97b7f0",
+          "#d5e2f9"
+        ]
+      },
+      "action-blue-hover": {
+        "role": "primary",
+        "displayName": "Action Blue Hover",
+        "canonical": "#3d7df0",
+        "tonalRamp": [
+          "#0f1f3c",
+          "#1b386c",
+          "#28519c",
+          "#3266c5",
+          "#3d7df0",
+          "#6e9ef4",
+          "#9ebef8",
+          "#d8e5fc"
+        ]
+      },
+      "action-blue-pressed": {
+        "role": "primary",
+        "displayName": "Action Blue Pressed",
+        "canonical": "#2660c8",
+        "tonalRamp": [
+          "#0a1832",
+          "#112b5a",
+          "#193e82",
+          "#1f4fa4",
+          "#2660c8",
+          "#5c88d6",
+          "#92b0e4",
+          "#d4dff4"
+        ]
+      },
+      "selection-navy": {
+        "role": "primary",
+        "displayName": "Selection Navy",
+        "canonical": "#2a3550",
+        "tonalRamp": [
+          "#0a0d14",
+          "#131824",
+          "#1b2234",
+          "#222b42",
+          "#2a3550",
+          "#5f687c",
+          "#949aa8",
+          "#d4d7dc"
+        ]
+      },
+      "recording-red": {
+        "role": "secondary",
+        "displayName": "Recording Red",
+        "canonical": "#e5484d",
+        "tonalRamp": [
+          "#391213",
+          "#672023",
+          "#952f32",
+          "#bc3b3f",
+          "#e5484d",
+          "#ec767a",
+          "#f2a4a6",
+          "#fadadb"
+        ]
+      },
+      "danger-red": {
+        "role": "secondary",
+        "displayName": "Danger Red",
+        "canonical": "#f0686c",
+        "tonalRamp": [
+          "#3c1a1b",
+          "#6c2f31",
+          "#9c4446",
+          "#c55559",
+          "#f0686c",
+          "#f48e91",
+          "#f8b4b6",
+          "#fce1e2"
+        ]
+      },
+      "caution-amber": {
+        "role": "secondary",
+        "displayName": "Caution Amber",
+        "canonical": "#e5a33b",
+        "tonalRamp": [
+          "#39290f",
+          "#67491b",
+          "#956a26",
+          "#bc8630",
+          "#e5a33b",
+          "#ecba6c",
+          "#f2d19d",
+          "#faedd8"
+        ]
+      },
+      "ready-green": {
+        "role": "secondary",
+        "displayName": "Ready Green",
+        "canonical": "#4cc38a",
+        "tonalRamp": [
+          "#133122",
+          "#22583e",
+          "#317f5a",
+          "#3ea071",
+          "#4cc38a",
+          "#79d2a7",
+          "#a6e1c4",
+          "#dbf3e8"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "画面の題名"
+      },
+      "section": {
+        "displayName": "Section",
+        "purpose": "節の見出し"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "項目名と本文"
+      },
+      "note": {
+        "displayName": "Note",
+        "purpose": "補足と注意"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "fade-in",
+        "value": "160ms ease-out",
+        "purpose": "オーバーレイと通知の出現"
+      },
+      {
+        "name": "fade-out",
+        "value": "200ms ease-out",
+        "purpose": "オーバーレイの消失（通知は 300ms）"
+      }
+    ],
+    "breakpoints": []
+  },
+  "components": [
+    {
+      "name": "ボタン",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "ふだんの操作",
+      "html": "<button class=\"ds-btn\">一覧を更新</button>",
+      "css": ".ds-btn{font-family:'Yu Gothic UI','Yu Gothic','Meiryo UI',sans-serif;font-size:13px;background:#2b2b31;color:#e8e8ea;border:1px solid #74747f;border-radius:4px;padding:5px 14px;min-height:30px;cursor:pointer}.ds-btn:hover{background:#37373e}.ds-btn:active{background:#44444c}.ds-btn:focus-visible{outline:2px solid #6aa5ff;outline-offset:2px}"
+    },
+    {
+      "name": "主なボタン",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "1 画面に 1 つの主な操作",
+      "html": "<button class=\"ds-btn-primary\">追加</button>",
+      "css": ".ds-btn-primary{font-family:'Yu Gothic UI','Yu Gothic','Meiryo UI',sans-serif;font-size:13px;background:#2f6fe0;color:#fff;font-weight:600;border:1px solid #2f6fe0;border-radius:4px;padding:5px 14px;min-height:30px;min-width:88px}.ds-btn-primary:hover{background:#3d7df0}.ds-btn-primary:active{background:#2660c8}.ds-btn-primary:focus-visible{outline:2px solid #6aa5ff;outline-offset:2px}"
+    },
+    {
+      "name": "危険なボタン",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "消す・初期化する操作",
+      "html": "<button class=\"ds-btn-danger\">削除する</button>",
+      "css": ".ds-btn-danger{font-family:'Yu Gothic UI','Yu Gothic','Meiryo UI',sans-serif;font-size:13px;background:#2b2b31;color:#f0686c;border:1px solid #74747f;border-radius:4px;padding:5px 14px;min-height:30px}.ds-btn-danger:hover{background:#3a2a2d;border-color:#f0686c}.ds-btn-danger:active{background:#4a3034}.ds-btn-danger:focus-visible{outline:2px solid #6aa5ff;outline-offset:2px}"
+    },
+    {
+      "name": "入力欄",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "文字を入れる欄",
+      "html": "<input class=\"ds-input\" aria-label=\"読み\" value=\"やまだ\">",
+      "css": ".ds-input{font-family:'Yu Gothic UI','Yu Gothic','Meiryo UI',sans-serif;font-size:13px;background:#2b2b31;color:#e8e8ea;border:1px solid #74747f;border-radius:4px;padding:5px 7px;min-height:30px}.ds-input:hover{border-color:#a9a9b2}.ds-input:focus-visible{border-color:#6aa5ff;outline:none}"
+    },
+    {
+      "name": "状態の表示",
+      "kind": "custom",
+      "refersTo": "panel",
+      "description": "タブの外に置く、いま話せるかの表示",
+      "html": "<div class=\"ds-status\">話せます。Ctrl+Space で音声入力を始めます</div>",
+      "css": ".ds-status{font-family:'Yu Gothic UI','Yu Gothic','Meiryo UI',sans-serif;font-size:13px;background:#232328;color:#4cc38a;border:1px solid #3c3c44;border-radius:6px;padding:8px 12px}"
+    },
+    {
+      "name": "録音中のオーバーレイ",
+      "kind": "custom",
+      "description": "録音中だけ出るカプセル形の表示",
+      "html": "<div class=\"ds-overlay\"><svg width=\"20\" height=\"24\" viewBox=\"0 0 20 24\" aria-hidden=\"true\"><path fill=\"#e5484d\" d=\"M7 2a3 3 0 0 1 6 0v8a3 3 0 0 1-6 0z\"/><path fill=\"none\" stroke=\"#e5484d\" stroke-width=\"1.8\" stroke-linecap=\"round\" d=\"M4 9a6 6 0 0 0 12 0M10 15v4M6 19h8\"/></svg><span>認識中の文字</span></div>",
+      "css": ".ds-overlay{font-family:'Yu Gothic UI','Yu Gothic','Meiryo UI',sans-serif;font-size:13px;display:flex;align-items:center;gap:12px;width:480px;height:52px;padding:0 20px;background:rgba(27,27,31,.9);color:#e8e8ea;border:1px solid #3c3c44;border-radius:26px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "静かな道具箱",
+    "overview": "ふだんは目立たず、開いたときは必要なものがすぐ見つかる。VoiceDock は別のアプリで作業している最中に使うため、画面は主張せず、状態と次の操作だけをはっきり示す。装飾は少なくし、色は意味があるところにだけ使う。派手な色や動きは使わない。\n\n対象は Windows の WPF アプリで、テーマはダーク固定。値の正本は `src/VoiceDock/UI/Theme.xaml`。",
+    "keyCharacteristics": [
+      "3 段の暗い面（背景・パネル・部品）で構造を示し、影は使わない",
+      "青は操作の目印、赤は録音中と危険、橙は注意、緑は準備完了",
+      "1 画面に題名は 1 つ、主なボタンは 1 つ",
+      "説明は 1 行。続きは開いたときだけ出す"
+    ],
+    "rules": [
+      {
+        "name": "The Red Means Listening Rule",
+        "body": "録音中の赤は、録音していることだけを表す。操作の目印や飾りに使わない。",
+        "section": "colors"
+      },
+      {
+        "name": "The Inherited Text Rule",
+        "body": "全体の TextBlock には文字色を指定しない。ボタンやタブの中で、押せない色や危険の色が受け継がれるようにする。",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do 色は `Theme.xaml` の名前で参照し、各画面に直接書かない。",
+      "Do 状態は文字でも示し、色だけに頼らない。",
+      "Do キーボードの位置を、共通のフォーカス枠（Guide Blue 2px）で示す。",
+      "Do 効かない項目は選べなくし、理由を近くに出す。"
+    ],
+    "donts": [
+      "Don't 派手な色、グラデーション、光る効果、大きな動きを使う。",
+      "Don't 録音中の赤を、操作の目印や飾りに使う。",
+      "Don't 入力先のアプリからフォーカスを奪う表示を出す。",
+      "Don't 1 画面に主なボタンを 2 つ以上置く。"
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "6c8558228c748dae6b06257bfcdd6e630e4c93084fda9505cf7549f360e9b13c"
+  }
+}

@@ -66,6 +66,12 @@ public partial class App : Application
     /// <summary>予期しないエラーを知らせた最後の時刻（同じエラーが続くときに通知で埋めないため）。</summary>
     private DateTime _unexpectedErrorNotifiedUtc = DateTime.MinValue;
 
+    /// <summary>認識用ブラウザを起動したときの「使うブラウザ」の指定。</summary>
+    private BrowserChoice _launchedChoice;
+
+    /// <summary>認識用ブラウザを起動し直している最中の数（設定画面の表示に使う）。</summary>
+    private int _restarting;
+
     /// <summary>起動が終わったか（起動の途中のエラーは、続けずに終了する）。</summary>
     private bool _started;
 
@@ -263,6 +269,7 @@ public partial class App : Application
             _bridge.Start();
             _browser = new BrowserLauncher(_log, _settings);
             _browser.KillOrphanedBrowser();
+            _launchedChoice = _settings.Current.Browser;
             // 起動してからつながるまでの間は、監視が「落ちた」と見なさないようにする
             // （起動の遅い PC では、起動途中のブラウザを監視が終了させてしまっていた）
             _lastRelaunchUtc = DateTime.UtcNow;
@@ -365,7 +372,7 @@ public partial class App : Application
             if (!_hotkey.TryRegister(spec))
             {
                 _log.Warn($"ホットキー {spec} は他のアプリと衝突しているため登録できませんでした");
-                ToastWindow.Show($"ホットキー {spec} は他のアプリと衝突しているため登録できませんでした。設定画面から変更してください。", ToastKind.Warning);
+                ToastWindow.Show($"ホットキー {spec.ToDisplayString()} は他のアプリと衝突しているため登録できませんでした。設定画面から変更してください。", ToastKind.Warning);
             }
         }
         else
@@ -402,7 +409,7 @@ public partial class App : Application
         if (!_settings.Current.FirstRunDone)
         {
             _settings.Update(s => s.FirstRunDone = true);
-            ToastWindow.Show($"VoiceDock へようこそ。文字を入れたい場所にカーソルを置き、{_settings.Current.Hotkey} を押して話すと入力されます。" +
+            ToastWindow.Show($"VoiceDock へようこそ。文字を入れたい場所にカーソルを置き、{HotkeySpec.Display(_settings.Current.Hotkey)} を押して話すと入力されます。" +
                              "設定は、画面右下（タスクトレイ）のマイクのアイコンを右クリックして開けます。",
                 ToastKind.Info, onClick: ShowSettings, actionHint: "クリックすると設定を開きます");
         }
@@ -619,7 +626,7 @@ public partial class App : Application
 
     /// <summary>ホットキーをトレイメニューに表示する。</summary>
     private void UpdateTrayHotkeys(AppSettings s) =>
-        _tray?.SetHotkeys(s.Hotkey, s.UndoEnabled ? s.UndoHotkey : null);
+        _tray?.SetHotkeys(HotkeySpec.Display(s.Hotkey), s.UndoEnabled ? HotkeySpec.Display(s.UndoHotkey) : null);
 
     /// <summary>
     /// 取り消しのホットキーの登録を、設定（オン/オフとキー）に合わせる。
@@ -640,7 +647,7 @@ public partial class App : Application
         }
         if (_hotkey.TryRegisterUndo(undoSpec)) return;
         _log?.Warn($"取り消しホットキー {undoSpec} は他のアプリと衝突しているため登録できませんでした");
-        ToastWindow.Show($"取り消しのホットキー {undoSpec} は他のアプリと衝突しているため使えません。{advice}", ToastKind.Warning);
+        ToastWindow.Show($"取り消しのホットキー {undoSpec.ToDisplayString()} は他のアプリと衝突しているため使えません。{advice}", ToastKind.Warning);
     }
 
     /// <summary>設定・辞書・ログの保存先をエクスプローラーで開く。</summary>
@@ -702,7 +709,7 @@ public partial class App : Application
             _hotkey.PushToTalk = s.HotkeyMode == HotkeyMode.PushToTalk;
 
             if (HotkeySpec.TryParse(s.Hotkey, out var spec) && !_hotkey.TryRegister(spec))
-                ToastWindow.Show($"ホットキー {spec} は他のアプリと衝突しているため登録できませんでした。", ToastKind.Warning);
+                ToastWindow.Show($"ホットキー {spec.ToDisplayString()} は他のアプリと衝突しているため登録できませんでした。", ToastKind.Warning);
 
             // 丸ごと変わったので、前回と同じキーでも登録し直す
             _undoHotkeyApplied = "\0";
@@ -718,8 +725,9 @@ public partial class App : Application
             _log?.Warn($"スタートアップ登録の同期に失敗しました: {ex.Message}");
         }
 
-        // 使用ブラウザの指定も変わりうるため、認識用ブラウザを開き直す（画面を止めないよう裏で行う）
-        if (_browser != null) RestartBrowser(announce: false);
+        // 使用ブラウザの指定が変わったときだけ、認識用ブラウザを開き直す（画面を止めないよう裏で行う）。
+        // 変わっていないのに開き直すと、その数秒は音声入力が使えない
+        if (_browser != null && s.Browser != _launchedChoice) RestartBrowser(announce: false);
     }
 
     /// <summary>設定画面からのホットキー変更。衝突時は元のホットキーへ復元し false を返す。</summary>
@@ -759,15 +767,54 @@ public partial class App : Application
         if (_settings == null) return;
         if (_settingsWindow is { IsLoaded: true })
         {
-            _settingsWindow.Activate();
+            BringToFront(_settingsWindow);
             return;
         }
-        _settingsWindow = new SettingsWindow(_settings, ApplyHotkey, ApplyUndoHotkey,
-            ShowDictionary, ShowSnippets, ShowAppRules, () => _ = CheckForUpdateAsync(manual: true),
-            RestartBrowser, () => _bridge?.CurrentMicrophone, _backup!, RestoreBackup, _bridge,
-            SetHotkeyCapture, OpenDataFolder, ReopenSettings);
+        _settingsWindow = new SettingsWindow(_settings, _backup!, _bridge, new SettingsHost
+        {
+            ApplyHotkey = ApplyHotkey,
+            ApplyUndoHotkey = ApplyUndoHotkey,
+            SetHotkeyCapture = SetHotkeyCapture,
+            GetStatus = () => new SettingsStatus(
+                _hotkey?.IsRecordRegistered == true,
+                _hotkey?.IsUndoRegistered == true,
+                _browser?.LaunchedBrowserName,
+                _browser == null || _browser.GaveUp || _browser.LaunchedBrowserName == null,
+                _restarting > 0),
+            OpenDictionary = ShowDictionary,
+            OpenSnippets = ShowSnippets,
+            OpenAppRules = ShowAppRules,
+            OpenDiagnostics = ShowDiagnostics,
+            OpenHelp = OpenHelp,
+            OpenDataFolder = OpenDataFolder,
+            CheckUpdate = () => _ = CheckForUpdateAsync(manual: true),
+            RestartBrowser = RestartBrowser,
+            CloseRelatedWindows = CloseRelatedWindows,
+            RestoreBackup = RestoreBackup,
+            Reopen = ReopenSettings,
+        });
         _settingsWindow.Show();
         _settingsWindow.Activate();
+    }
+
+    /// <summary>最小化していた画面は、元の大きさに戻してから前に出す。</summary>
+    private static void BringToFront(Window window)
+    {
+        // 最大化していた画面は、最大化のまま戻る
+        if (window.WindowState == WindowState.Minimized) SystemCommands.RestoreWindow(window);
+        window.Activate();
+    }
+
+    /// <summary>
+    /// 設定を丸ごと入れ替える前に、辞書・定型文・アプリ別の画面を閉じる。開いたままだと、
+    /// 古い内容を持った画面が、次の操作で書き戻してしまう。利用者が閉じるのを取りやめた場合は false。
+    /// </summary>
+    private bool CloseRelatedWindows()
+    {
+        if (TryCloseWindow(_dictionaryWindow) && TryCloseWindow(_snippetWindow) && TryCloseWindow(_appRulesWindow))
+            return true;
+        ToastWindow.Show("辞書・定型文などの画面を閉じてから、もう一度お試しください。", ToastKind.Warning);
+        return false;
     }
 
     /// <summary>設定を初期化・復元した後、新しい内容で設定画面を開き直す。</summary>
@@ -814,6 +861,8 @@ public partial class App : Application
         // その間に監視が重ねて再起動しないよう、再起動した時刻を先に記録する
         _lastRelaunchUtc = DateTime.UtcNow;
         var browser = _browser;
+        if (_settings != null) _launchedChoice = _settings.Current.Browser;
+        _restarting++;
         if (announce) ToastWindow.Show("認識エンジンを再起動しています…");
         bool restarted;
         try
@@ -824,6 +873,10 @@ public partial class App : Application
         {
             _log?.Error($"認識用ブラウザの再起動に失敗しました: {ex}");
             restarted = false;
+        }
+        finally
+        {
+            _restarting--;
         }
         _lastRelaunchUtc = DateTime.UtcNow;
         if (restarted)
@@ -846,11 +899,7 @@ public partial class App : Application
     /// </summary>
     private bool RestoreBackup(BackupContents contents)
     {
-        if (!TryCloseWindow(_dictionaryWindow) || !TryCloseWindow(_snippetWindow) || !TryCloseWindow(_appRulesWindow))
-        {
-            ToastWindow.Show("辞書・定型文などの画面を閉じてから、もう一度復元してください。", ToastKind.Warning);
-            return false;
-        }
+        if (!CloseRelatedWindows()) return false;
         try
         {
             _backup!.Apply(contents);
@@ -879,7 +928,7 @@ public partial class App : Application
         if (_snippets == null) return;
         if (_snippetWindow is { IsLoaded: true })
         {
-            _snippetWindow.Activate();
+            BringToFront(_snippetWindow);
             return;
         }
         _snippetWindow = new SnippetWindow(_snippets, _log!);
@@ -892,7 +941,7 @@ public partial class App : Application
         if (_settings == null) return;
         if (_appRulesWindow is { IsLoaded: true })
         {
-            _appRulesWindow.Activate();
+            BringToFront(_appRulesWindow);
             return;
         }
         _appRulesWindow = new AppRulesWindow(_settings, _controller?.SeenApps ?? Array.Empty<string>());
@@ -912,7 +961,7 @@ public partial class App : Application
             _dictionaryWindow.Show();
         }
         if (prefill != null) _dictionaryWindow.PrefillWrong(prefill);
-        _dictionaryWindow.Activate();
+        BringToFront(_dictionaryWindow);
     }
 
     /// <summary>
@@ -950,7 +999,7 @@ public partial class App : Application
         if (_controller == null) return;
         if (_historyWindow is { IsLoaded: true })
         {
-            _historyWindow.Activate();
+            BringToFront(_historyWindow);
             return;
         }
         _historyWindow = new HistoryWindow(_controller, text => ShowDictionary(prefill: text));
@@ -963,7 +1012,7 @@ public partial class App : Application
         if (_settings == null || _controller == null) return;
         if (_diagnosticsWindow is { IsLoaded: true })
         {
-            _diagnosticsWindow.Activate();
+            BringToFront(_diagnosticsWindow);
             return;
         }
         _diagnosticsWindow = new DiagnosticsWindow(_settings, _bridge, _browser, _hotkey, _controller, ShowLog);
@@ -976,7 +1025,7 @@ public partial class App : Application
         if (_log == null) return;
         if (_logWindow is { IsLoaded: true })
         {
-            _logWindow.Activate();
+            BringToFront(_logWindow);
             return;
         }
         _logWindow = new LogWindow(_log);

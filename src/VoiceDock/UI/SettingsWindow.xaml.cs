@@ -1,6 +1,9 @@
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using VoiceDock.Models;
 using VoiceDock.Services;
 using InputMethod = VoiceDock.Models.InputMethod;
@@ -13,23 +16,19 @@ namespace VoiceDock.UI;
 public partial class SettingsWindow : Window
 {
     private readonly SettingsService _settings;
-    private readonly Func<HotkeySpec, bool> _applyHotkey;
-    private readonly Func<HotkeySpec, bool> _applyUndoHotkey;
-    private readonly Action _openDictionary;
-    private readonly Action _openSnippets;
-    private readonly Action _openAppRules;
-    private readonly Action _checkUpdate;
-    private readonly Action _restartBrowser;
     private readonly BackupService _backup;
-    private readonly Func<BackupContents, bool> _restoreBackup;
-    private readonly Action<bool> _setHotkeyCapture;
-    private readonly Action _openDataFolder;
-    private readonly Action _reopen;
+    private readonly SpeechBridgeServer? _bridge;
+    private readonly SettingsHost _host;
     private bool _initializing = true;
+
+    /// <summary>利用者がブラウザの選択を変えて、まだ確定していないか。</summary>
+    private bool _browserPending;
+
+    /// <summary>exe の場所に書き込めるか（自動で入れ替えられるか）。開いたときに一度だけ確かめる。</summary>
+    private readonly bool _canUpdateInPlace = UpdateService.CanWriteToInstallDir(out _);
 
     /// <summary>いまキーの入力を待っているホットキーの欄（待っていなければ null）。</summary>
     private TextBox? _capturing;
-    private readonly SpeechBridgeServer? _bridge;
 
     /// <summary>マイクの選択肢（先頭は「Windows の既定」＝装置 ID が空）。</summary>
     private readonly List<MicrophoneDevice> _micChoices = new();
@@ -37,39 +36,32 @@ public partial class SettingsWindow : Window
     /// <summary>一覧を作り直している間は、選択の変化を設定に書かない。</summary>
     private bool _buildingMicList;
 
-    public SettingsWindow(SettingsService settings,
-        Func<HotkeySpec, bool> applyHotkey, Func<HotkeySpec, bool> applyUndoHotkey,
-        Action openDictionary, Action openSnippets, Action openAppRules, Action checkUpdate,
-        Action restartBrowser, Func<string?> getMicrophone,
-        BackupService backup, Func<BackupContents, bool> restoreBackup, SpeechBridgeServer? bridge,
-        Action<bool> setHotkeyCapture, Action openDataFolder, Action reopen)
+    /// <summary>最後に開いていたタブ（開き直したときに、同じ場所を出す）。</summary>
+    private static int _lastTab;
+
+    /// <summary>開いたときの設定。「開いたときの状態に戻す」に使う。</summary>
+    private readonly AppSettings _opened;
+    private string _openedKey;
+
+    /// <summary>実際の状態（ホットキー・ブラウザ・認識の方式）を映し直すタイマー。</summary>
+    private readonly DispatcherTimer _statusTimer;
+
+    public SettingsWindow(SettingsService settings, BackupService backup, SpeechBridgeServer? bridge, SettingsHost host)
     {
         InitializeComponent();
         WindowBehavior.Attach(this, "Settings", closeOnEscape: false);   // Esc は「閉じる」ボタン（IsCancel）が受ける
         _settings = settings;
-        _setHotkeyCapture = setHotkeyCapture;
-        _openDataFolder = openDataFolder;
-        _reopen = reopen;
-        // ホットキーの入力を待っている途中で閉じても、止めていたホットキーを戻す
-        Closed += (_, _) => EndCapture();
-        _applyHotkey = applyHotkey;
-        _applyUndoHotkey = applyUndoHotkey;
-        _openDictionary = openDictionary;
-        _openSnippets = openSnippets;
-        _openAppRules = openAppRules;
-        _checkUpdate = checkUpdate;
-        _restartBrowser = restartBrowser;
         _backup = backup;
-        _restoreBackup = restoreBackup;
-
-        // 今どのマイクが使われているか（最後に音声入力したときのもの）
-        var mic = getMicrophone();
-        MicrophoneText.Text = mic is { Length: > 0 }
-            ? $"最後に使ったマイク: {mic}"
-            : "最後に使ったマイク: 音声入力を一度行うと表示されます";
-
-        // マイクの一覧は認識用ブラウザに調べてもらう（届いたら一覧を作り直す）
         _bridge = bridge;
+        _host = host;
+        _opened = settings.Current.Clone();
+        _openedKey = ComparisonKey(_opened);
+
+        // ホットキーの入力を待っている途中で、閉じる・別の画面へ移る・別の場所を押すと、待つのをやめる
+        Closed += (_, _) => EndCapture();
+        Deactivated += (_, _) => EndCapture();
+        PreviewMouseDown += Window_PreviewMouseDown;
+
         BuildMicList(bridge?.Microphones ?? Array.Empty<MicrophoneDevice>());
         if (bridge != null)
         {
@@ -78,8 +70,8 @@ public partial class SettingsWindow : Window
             if (bridge.IsConnected) _ = bridge.RequestMicrophonesAsync();
         }
 
-        HotkeyBox.Text = settings.Current.Hotkey;
-        UndoHotkeyBox.Text = settings.Current.UndoHotkey;
+        HotkeyBox.Text = HotkeySpec.Display(settings.Current.Hotkey);
+        UndoHotkeyBox.Text = HotkeySpec.Display(settings.Current.UndoHotkey);
         StartupCheck.IsChecked = settings.Current.StartupEnabled;
 
         HotkeyModeCombo.Items.Add("押すたびに開始・停止を切り替える");
@@ -129,8 +121,8 @@ public partial class SettingsWindow : Window
             RecognitionLanguages.All.ToList().FindIndex(l => l.Code == settings.Current.RecognitionLanguage));
 
         BrowserCombo.Items.Add("既定のブラウザに合わせる");
-        BrowserCombo.Items.Add("常に Microsoft Edge");
-        BrowserCombo.Items.Add("常に Google Chrome");
+        BrowserCombo.Items.Add("Microsoft Edge");
+        BrowserCombo.Items.Add("Google Chrome");
         BrowserCombo.SelectedIndex = settings.Current.Browser switch
         {
             BrowserChoice.Edge => 1,
@@ -138,14 +130,19 @@ public partial class SettingsWindow : Window
             _ => 0,
         };
 
+        PunctuationCombo.Items.Add("「てん」「まる」と話したときだけ入れる");
+        PunctuationCombo.Items.Add("話したときに加え、区切りごとに「。」を付ける");
+        PunctuationCombo.Items.Add("認識エンジンの「、」を残す");
+        PunctuationCombo.Items.Add("認識エンジンの「、」を残し、区切りごとに「。」を付ける");
+        PunctuationCombo.SelectedIndex = (settings.Current.RemoveRecognizerPunctuation ? 0 : 2) +
+                                         (settings.Current.AutoPeriod ? 1 : 0);
+
         InputMethodCombo.Items.Add("キー入力として送る（おすすめ）");
         InputMethodCombo.Items.Add("貼り付けで入れる（クリップボードを使う）");
         InputMethodCombo.SelectedIndex = settings.Current.InputMethod == InputMethod.Clipboard ? 1 : 0;
 
         RemoveSpacesCheck.IsChecked = settings.Current.RemoveSpaces;
-        AutoPeriodCheck.IsChecked = settings.Current.AutoPeriod;
         QuestionCheck.IsChecked = settings.Current.QuestionByIntonation;
-        RemovePunctuationCheck.IsChecked = settings.Current.RemoveRecognizerPunctuation;
         KanjiNumberCheck.IsChecked = settings.Current.KanjiToArabic;
         AutoUpdateCheck.IsChecked = settings.Current.AutoApplyUpdate;
         VoiceCommandsCheck.IsChecked = settings.Current.VoiceCommandsEnabled;
@@ -168,16 +165,38 @@ public partial class SettingsWindow : Window
             _ => 0,
         };
         // どこへ通信するのかが利用者から見えるようにする
-        UpdateUrlText.Text = "VoiceDock が外部と通信するのは、次の 2 つだけです。使用状況などは送りません。\n" +
-                             "・音声の認識（ブラウザの音声認識機能。上の設定で、この PC の中での認識に切り替えられます）\n" +
-                             $"・新しい版の確認とダウンロード（確認先: {settings.Current.UpdateApiUrl}）";
+        UpdateUrlText.Text = "・音声の認識: ブラウザの音声認識サービス（この PC の中での認識に切り替えられます）\n" +
+                             $"・新しい版の確認とダウンロード: {settings.Current.UpdateApiUrl}";
 
         DataFolderText.Text = AppPaths.Root + (AppPaths.IsPortable
-            ? "\nVoiceDock.exe と、この data フォルダーをまとめて写せば、設定ごと別の PC へ引っ越せます。"
-            : "\nVoiceDock.exe の置き場所に書き込めないため、こちらに保存しています。");
+            ? "\nVoiceDock.exe とこのフォルダーを一緒に写すと、別の PC へ引っ越せます"
+            : "\nVoiceDock.exe の場所に書き込めないため、ここに保存しています");
 
         VersionText.Text = $"VoiceDock v{UpdateService.CurrentVersion}";
-        UpdateUndoOptions();
+
+        BrowserCombo.SelectionChanged += BrowserCombo_SelectionChanged;
+        BrowserCombo.DropDownClosed += (_, _) => CommitBrowser();
+        BrowserCombo.IsKeyboardFocusWithinChanged += (_, _) =>
+        {
+            if (!BrowserCombo.IsKeyboardFocusWithin && !BrowserCombo.IsDropDownOpen) CommitBrowser();
+        };
+        BrowserCombo.PreviewKeyDown += (_, e) => { if (e.Key == Key.Enter) CommitBrowser(); };
+        Closed += (_, _) => CommitBrowser();
+
+        Tabs.SelectedIndex = _lastTab;
+        Closed += (_, _) => _lastTab = Tabs.SelectedIndex;
+
+        // 読み上げソフトに、各項目の下の説明も伝える
+        AutomationProperties.SetHelpText(InputMethodCombo, "文字が入らないアプリでは、貼り付けで入れるをお試しください");
+        AutomationProperties.SetHelpText(LogRecognitionCheck, "オンにすると、入力した内容が 30 日間ファイルに残ります");
+        AutomationProperties.SetHelpText(NewlineCombo, "Shift+Enter は、Enter で送信するチャットでも誤って送信しません");
+
+        UpdateDependentItems();
+        RefreshStatus();
+        _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _statusTimer.Tick += (_, _) => RefreshStatus();
+        _statusTimer.Start();
+        Closed += (_, _) => _statusTimer.Stop();
 
         _initializing = false;
 
@@ -186,12 +205,175 @@ public partial class SettingsWindow : Window
         Closed += (_, _) => _settings.Changed -= OnSettingsChanged;
     }
 
+    // ───────── 実際の状態と、項目どうしの関係 ─────────
+
+    /// <summary>ほかの項目や状況によって働かない項目を、選べなくして理由を出す。</summary>
+    private void UpdateDependentItems()
+    {
+        var s = _settings.Current;
+        bool japanese = s.RecognitionLanguage == RecognitionLanguages.Japanese;
+
+        UndoOptions.IsEnabled = s.UndoEnabled;
+        UndoHotkeyLabel.Opacity = s.UndoEnabled ? 1 : 0.5;
+
+        JapaneseOnly.IsEnabled = japanese;
+        WidthLabel.Opacity = japanese ? 1 : 0.5;
+        SetVisible(JapaneseOnlyNote, !japanese);
+        SetVisible(PunctuationWarning, japanese && !s.VoiceCommandsEnabled && s.RemoveRecognizerPunctuation && !s.AutoPeriod);
+
+        BuildCommandTables(japanese);
+        VoiceCommandBorder.Opacity = s.VoiceCommandsEnabled ? 1 : 0.45;
+        KeyCommandBorder.Opacity = s.KeyCommandsEnabled ? 1 : 0.45;
+
+        string? why = s.UpdateCheckMode == UpdateCheckMode.Manual ? "新しい版を自動では確認しないため、選べません"
+            : !_canUpdateInPlace ? "VoiceDock.exe の場所に書き込めないため、選べません"
+            : null;
+        AutoUpdateCheck.IsEnabled = why == null;
+        AutoUpdateNote.Text = why ?? "音声入力をせず、PC の操作が 2 分以上無いときに入れ替えます";
+
+        RevertButton.IsEnabled = ComparisonKey(s) != _openedKey;
+    }
+
+    /// <summary>「開いたときから変わったか」を比べるための文字列（画面の位置や確認の日時は含めない）。</summary>
+    private static string ComparisonKey(AppSettings settings)
+    {
+        var copy = settings.Clone();
+        copy.WindowPlacements = new();
+        copy.LastUpdateCheckUtc = null;
+        return System.Text.Json.JsonSerializer.Serialize(copy);
+    }
+
+    private bool? _commandTableJapanese;
+
+    private void BuildCommandTables(bool japanese)
+    {
+        if (_commandTableJapanese == japanese) return;
+        _commandTableJapanese = japanese;
+
+        FillTable(VoiceCommandTable, japanese
+            ? new[]
+            {
+                ("改行／スペース／タブ", "改行・空白・タブ"),
+                ("まる／てん", "。／、"),
+                ("びっくり／はてな", "！／？"),
+                ("アットマーク／コロン／スラッシュ／ハイフン", "@ : / -"),
+                ("アンダーバー／ドット／かっこ／矢印 など", "記号"),
+                ("終了／音声入力終了／ストップ", "音声入力を止める"),
+            }
+            : new[]
+            {
+                ("new line / new paragraph", "改行"),
+                ("period / comma / question mark", ". , ?"),
+                ("stop listening / stop dictation", "音声入力を止める"),
+            });
+        FillTable(KeyCommandTable, japanese
+            ? new[]
+            {
+                ("送信／エンター", "Enter"),
+                ("全選択", "Ctrl+A"),
+                ("コピー／切り取り／貼り付け", "Ctrl+C / X / V"),
+                ("一文字消す／バックスペース", "BackSpace"),
+            }
+            : new[]
+            {
+                ("press enter / send", "Enter"),
+                ("select all", "Ctrl+A"),
+                ("copy / cut / paste", "Ctrl+C / X / V"),
+                ("backspace", "BackSpace"),
+            });
+    }
+
+    /// <summary>「話す言葉 → 入るもの」の 2 列の表を作る。</summary>
+    private void FillTable(Grid table, (string Say, string Result)[] rows)
+    {
+        table.Children.Clear();
+        table.RowDefinitions.Clear();
+        table.ColumnDefinitions.Clear();
+        table.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        table.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        void Add(string text, int row, int column, string style)
+        {
+            var block = new TextBlock { Text = text, Style = (Style)FindResource(style), Margin = new Thickness(0, 2, 12, 2), TextWrapping = TextWrapping.Wrap };
+            Grid.SetRow(block, row);
+            Grid.SetColumn(block, column);
+            table.Children.Add(block);
+        }
+
+        table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Add("話す言葉", 0, 0, "FieldLabel");
+        Add("入るもの", 0, 1, "FieldLabel");
+        for (int i = 0; i < rows.Length; i++)
+        {
+            table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Add(rows[i].Say, i + 1, 0, "SubText");
+            Add(rows[i].Result, i + 1, 1, "SubText");
+        }
+    }
+
+    private void RefreshStatus()
+    {
+        var s = _settings.Current;
+        var status = _host.GetStatus();
+
+        // 入力を待っている間は、登録をいったん外しているため判定しない
+        if (_capturing == null)
+        {
+            SetVisible(HotkeyStatus, !status.HotkeyRegistered);
+            SetVisible(UndoHotkeyStatus, s.UndoEnabled && !status.UndoHotkeyRegistered);
+        }
+
+        var mic = _bridge?.CurrentMicrophone;
+        SetText(MicrophoneText, mic is { Length: > 0 } ? $"最後に使ったマイク: {mic}" : "最後に使ったマイク: 音声入力を一度行うと表示されます");
+
+        var wanted = s.Browser switch { BrowserChoice.Edge => "Microsoft Edge", BrowserChoice.Chrome => "Google Chrome", _ => null };
+        SetText(BrowserStatus, status.Restarting ? "ブラウザを起動し直しています…"
+            : status.BrowserName == null ? "いま使っているブラウザ: なし"
+            : wanted != null && wanted != status.BrowserName ? $"{wanted} が見つからないため、{status.BrowserName} を使っています"
+            : $"いま使っているブラウザ: {status.BrowserName}");
+        SetVisible(EngineWarning, status.EngineFailed && !status.Restarting);
+        SetVisible(RestartEngineButton, status.EngineFailed && !status.Restarting);
+
+        var mode = _bridge?.LastRecognitionMode;
+        SetText(ModeStatus, mode == null ? "実際の認識の方式: 音声入力を一度行うと表示されます"
+            : mode == "local" ? "前回の音声入力: この PC の中で認識しました"
+            : "前回の音声入力: クラウドで認識しました");
+        var cloudReason = mode switch
+        {
+            "downloading" => "言語パックを取得中のため、音声はクラウドへ送られています。",
+            "unsupported" => "このブラウザや言語は対応していないため、音声はクラウドへ送られています。",
+            _ => null,
+        };
+        if (cloudReason != null) SetText(ModeWarning, cloudReason);
+        SetVisible(ModeWarning, s.PreferLocalRecognition && cloudReason != null);
+    }
+
+    private static void SetText(TextBlock block, string text)
+    {
+        if (block.Text != text) block.Text = text;
+    }
+
+    /// <summary>表示を切り替える。注意の文が現れたときは、読み上げソフトに知らせる。</summary>
+    private static void SetVisible(UIElement element, bool visible)
+    {
+        var wanted = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (element.Visibility == wanted) return;
+        element.Visibility = wanted;
+        if (visible && element is TextBlock block && AutomationProperties.GetLiveSetting(block) != AutomationLiveSetting.Off)
+        {
+            UIElementAutomationPeer.CreatePeerForElement(block)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+    }
+
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void OpenDataFolder_Click(object sender, RoutedEventArgs e) => _openDataFolder();
+    private void OpenDataFolder_Click(object sender, RoutedEventArgs e) => _host.OpenDataFolder();
 
-    /// <summary>取り消しをオフにしている間は、関連する項目を選べないようにする。</summary>
-    private void UpdateUndoOptions() => UndoOptions.IsEnabled = UndoCheck.IsChecked == true;
+    private void Help_Click(object sender, RoutedEventArgs e) => _host.OpenHelp();
+
+    private void Diagnostics_Click(object sender, RoutedEventArgs e) => _host.OpenDiagnostics();
+
+    private void RestartEngine_Click(object sender, RoutedEventArgs e) => _host.RestartBrowser();
 
     private void OverlayCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -208,6 +390,8 @@ public partial class SettingsWindow : Window
 
     private void OnSettingsChanged(AppSettings s) => Dispatcher.BeginInvoke(() =>
     {
+        UpdateDependentItems();
+        RefreshStatus();
         int index = RecognitionLanguages.All.ToList().FindIndex(l => l.Code == s.RecognitionLanguage);
         if (index < 0 || LanguageCombo.SelectedIndex == index) return;
         _initializing = true;
@@ -215,18 +399,43 @@ public partial class SettingsWindow : Window
         _initializing = false;
     });
 
+    /// <summary>
+    /// ブラウザの切り替えは認識エンジンの再起動を伴うため、矢印キーで見て回る間は確定しない。
+    /// 一覧を閉じた・Enter を押した・別の項目へ移ったときに確定する。
+    /// </summary>
     private void BrowserCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializing) return;
+        _browserPending = true;
+        if (!BrowserCombo.IsDropDownOpen && !BrowserCombo.IsKeyboardFocusWithin) CommitBrowser();
+    }
+
+    private void CommitBrowser()
+    {
+        // 利用者が選び直したときだけ書く（初期化などで設定が変わった後に、画面の古い値を書き戻さないように）
+        if (_initializing || !_browserPending) return;
+        _browserPending = false;
         var choice = BrowserCombo.SelectedIndex switch
         {
             1 => BrowserChoice.Edge,
             2 => BrowserChoice.Chrome,
             _ => BrowserChoice.Auto,
         };
+        if (choice == _settings.Current.Browser) return;
         _settings.Update(s => s.Browser = choice);
         // アプリを再起動させずにその場で切り替える
-        _restartBrowser();
+        _host.RestartBrowser();
+    }
+
+    private void PunctuationCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing || PunctuationCombo.SelectedIndex < 0) return;
+        int index = PunctuationCombo.SelectedIndex;
+        _settings.Update(s =>
+        {
+            s.RemoveRecognizerPunctuation = index < 2;
+            s.AutoPeriod = index % 2 == 1;
+        });
     }
 
     private void LanguageCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -246,13 +455,10 @@ public partial class SettingsWindow : Window
     private void Option_Changed(object sender, RoutedEventArgs e)
     {
         if (_initializing) return;
-        UpdateUndoOptions();
         _settings.Update(s =>
         {
             s.RemoveSpaces = RemoveSpacesCheck.IsChecked == true;
-            s.AutoPeriod = AutoPeriodCheck.IsChecked == true;
             s.QuestionByIntonation = QuestionCheck.IsChecked == true;
-            s.RemoveRecognizerPunctuation = RemovePunctuationCheck.IsChecked == true;
             s.KanjiToArabic = KanjiNumberCheck.IsChecked == true;
             s.AutoApplyUpdate = AutoUpdateCheck.IsChecked == true;
             s.VoiceCommandsEnabled = VoiceCommandsCheck.IsChecked == true;
@@ -340,6 +546,12 @@ public partial class SettingsWindow : Window
                     if (index > 0)
                     {
                         var found = _micChoices[index];
+                        // 装置 ID の追いかけは利用者の変更ではないため、「開いたときの状態」も合わせて書き換える
+                        if (_opened.MicrophoneLabel == found.Label)
+                        {
+                            _opened.MicrophoneDeviceId = found.Id;
+                            _openedKey = ComparisonKey(_opened);
+                        }
                         _settings.Update(x => { x.MicrophoneDeviceId = found.Id; x.MicrophoneLabel = found.Label; });
                     }
                 }
@@ -379,7 +591,9 @@ public partial class SettingsWindow : Window
     {
         if (_bridge is not { IsConnected: true })
         {
-            ToastWindow.Show("認識エンジンの準備中です。数秒待ってからもう一度押してください。");
+            ToastWindow.Show(_host.GetStatus().EngineFailed
+                ? "認識エンジンを起動できていません。「認識・プライバシー」のタブから再起動してください。"
+                : "認識エンジンの準備中です。数秒待ってからもう一度押してください。");
             return;
         }
         _ = _bridge.RequestMicrophonesAsync();
@@ -397,9 +611,12 @@ public partial class SettingsWindow : Window
         _settings.Update(s => s.UpdateCheckMode = mode);
     }
 
-    private void CheckUpdate_Click(object sender, RoutedEventArgs e) => _checkUpdate();
+    private void CheckUpdate_Click(object sender, RoutedEventArgs e) => _host.CheckUpdate();
 
-    private void SaveBackup_Click(object sender, RoutedEventArgs e)
+    private void SaveBackup_Click(object sender, RoutedEventArgs e) => SaveBackup();
+
+    /// <summary>バックアップを保存する。取りやめた・失敗したときは false。</summary>
+    private bool SaveBackup()
     {
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
@@ -407,16 +624,18 @@ public partial class SettingsWindow : Window
             Filter = "VoiceDock バックアップ (*.json)|*.json",
             FileName = $"voicedock-backup-{DateTime.Now:yyyyMMdd}.json",
         };
-        if (dialog.ShowDialog(this) != true) return;
+        if (dialog.ShowDialog(this) != true) return false;
 
         try
         {
             _backup.Save(dialog.FileName);
             ToastWindow.Show("バックアップを保存しました。辞書や定型文の内容が含まれるため、取り扱いに注意してください。", ToastKind.Warning);
+            return true;
         }
         catch (Exception ex)
         {
             ToastWindow.Show($"バックアップを保存できませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+            return false;
         }
     }
 
@@ -456,30 +675,49 @@ public partial class SettingsWindow : Window
             MessageDialogKind.Danger, "置き換える", "キャンセル");
         if (!ok) return;
 
-        if (!_restoreBackup(contents)) return;
+        _browserPending = false;
+        if (!_host.RestoreBackup(contents)) return;
 
         ToastWindow.Show($"バックアップから復元しました（辞書 {contents.Dictionary.Count} 件・定型文 {contents.Snippets.Count} 件）。");
         // この画面は復元前の設定を表示しているため、開き直して新しい内容を見せる
         Close();
-        _reopen();
+        _host.Reopen();
     }
 
     private void Reset_Click(object sender, RoutedEventArgs e)
     {
-        bool ok = MessageDialog.Show(this, "設定の初期化",
-            "すべての設定を初期状態に戻します（ホットキーやアプリ別の設定も戻ります）。\n辞書と定型文は消えません。",
-            MessageDialogKind.Danger, "初期状態に戻す", "キャンセル");
-        if (!ok) return;
+        var answer = MessageDialog.ShowChoice(this, "設定の初期化",
+            "次の項目を含め、すべての設定を初期状態に戻します。\n" +
+            "・ホットキーとアプリ別の設定\n・マイクと認識言語\n・更新とログの設定\n・Windows 起動時の自動起動（オンに戻ります）\n\n" +
+            "辞書と定型文は消えません。",
+            MessageDialogKind.Danger, "初期状態に戻す", "バックアップを保存してから戻す", "キャンセル");
+        if (answer == MessageDialogResult.Cancel) return;
+        if (answer == MessageDialogResult.Secondary && !SaveBackup()) return;
+        if (!_host.CloseRelatedWindows()) return;
 
+        _browserPending = false;
         _settings.ResetToDefaults();
         ToastWindow.Show("設定を初期状態に戻しました。");
         Close();
-        _reopen();
+        _host.Reopen();
     }
 
-    private void OpenSnippets_Click(object sender, RoutedEventArgs e) => _openSnippets();
+    private void Revert_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_host.CloseRelatedWindows()) return;
+        var restored = _opened.Clone();
+        restored.WindowPlacements = _settings.Current.Clone().WindowPlacements;
+        restored.LastUpdateCheckUtc = _settings.Current.LastUpdateCheckUtc;
+        _browserPending = false;
+        _settings.Restore(restored, "設定画面を開いたときの状態に戻しました");
+        ToastWindow.Show("設定を、この画面を開いたときの状態に戻しました。");
+        Close();
+        _host.Reopen();
+    }
 
-    private void OpenAppRules_Click(object sender, RoutedEventArgs e) => _openAppRules();
+    private void OpenSnippets_Click(object sender, RoutedEventArgs e) => _host.OpenSnippets();
+
+    private void OpenAppRules_Click(object sender, RoutedEventArgs e) => _host.OpenAppRules();
 
     // ───────── ホットキーの変更 ─────────
     //
@@ -488,9 +726,21 @@ public partial class SettingsWindow : Window
     // 待っている間は、いま登録しているホットキーを止める（止めないと、今のホットキーを押し直したときに
     // 音声入力が始まってしまい、同じキーを選び直すこともできない）。
 
-    private void HotkeyChange_Click(object sender, RoutedEventArgs e) => BeginCapture(HotkeyBox);
+    private void HotkeyChange_Click(object sender, RoutedEventArgs e)
+    {
+        var box = ReferenceEquals(sender, HotkeyChangeButton) ? HotkeyBox : UndoHotkeyBox;
+        if (ReferenceEquals(_capturing, box)) EndCapture();   // 「取りやめ」
+        else BeginCapture(box);
+    }
 
-    private void UndoHotkeyChange_Click(object sender, RoutedEventArgs e) => BeginCapture(UndoHotkeyBox);
+    private Button ButtonFor(TextBox box) => ReferenceEquals(box, HotkeyBox) ? HotkeyChangeButton : UndoHotkeyChangeButton;
+
+    private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_capturing is not { } box) return;
+        if (box.IsMouseOver || ButtonFor(box).IsMouseOver) return;
+        EndCapture();
+    }
 
     private void HotkeyBox_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
@@ -501,7 +751,8 @@ public partial class SettingsWindow : Window
 
     private void HotkeyBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
-        if (ReferenceEquals(sender, _capturing)) EndCapture();
+        // 「取りやめ」ボタンへ移った場合は、ボタンの側で終える（ここで終えると、直後の Click でまた待ち始める）
+        if (ReferenceEquals(sender, _capturing) && !ReferenceEquals(e.NewFocus, ButtonFor(_capturing!))) EndCapture();
     }
 
     private void BeginCapture(TextBox box)
@@ -510,8 +761,9 @@ public partial class SettingsWindow : Window
         EndCapture();
         _capturing = box;
         box.Text = "キーを押してください（Esc で取りやめ）";
+        ButtonFor(box).Content = "取りやめ";
         WarningFor(box).Visibility = Visibility.Collapsed;
-        _setHotkeyCapture(true);
+        _host.SetHotkeyCapture(true);
         box.Focus();
         Keyboard.Focus(box);
     }
@@ -521,8 +773,10 @@ public partial class SettingsWindow : Window
     {
         if (_capturing is not { } box) return;
         _capturing = null;
-        box.Text = ReferenceEquals(box, HotkeyBox) ? _settings.Current.Hotkey : _settings.Current.UndoHotkey;
-        _setHotkeyCapture(false);
+        box.Text = HotkeySpec.Display(ReferenceEquals(box, HotkeyBox) ? _settings.Current.Hotkey : _settings.Current.UndoHotkey);
+        ButtonFor(box).Content = "変更…";
+        WarningFor(box).Visibility = Visibility.Collapsed;
+        _host.SetHotkeyCapture(false);
     }
 
     private TextBlock WarningFor(TextBox box) => ReferenceEquals(box, HotkeyBox) ? HotkeyWarning : UndoHotkeyWarning;
@@ -530,16 +784,22 @@ public partial class SettingsWindow : Window
     private void HotkeyBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (sender is not TextBox box || !ReferenceEquals(box, _capturing)) return;
+        var key = ResolveKey(e);
+        // Tab はふだんどおり次の項目へ移る（キーボードだけでも、この欄から出られるように）
+        if (key == Key.Tab && (Keyboard.Modifiers is ModifierKeys.None or ModifierKeys.Shift))
+        {
+            EndCapture();
+            return;
+        }
         e.Handled = true;
 
-        var key = ResolveKey(e);
         // 修飾キー単独は確定しない
         if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
             or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin)
             return;
 
         bool isUndo = ReferenceEquals(box, UndoHotkeyBox);
-        var changeButton = isUndo ? UndoHotkeyChangeButton : HotkeyChangeButton;
+        var changeButton = ButtonFor(box);
         if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
         {
             EndCapture();
@@ -552,17 +812,18 @@ public partial class SettingsWindow : Window
         if (Keyboard.IsKeyDown(Key.LWin) || Keyboard.IsKeyDown(Key.RWin)) modifiers |= ModifierKeys.Windows;
         var spec = new HotkeySpec(modifiers, key);
         var warning = WarningFor(box);
-        var other = isUndo ? _settings.Current.Hotkey : (_settings.Current.UndoEnabled ? _settings.Current.UndoHotkey : "");
+        // 取り消しをオフにしていても照合する（オンに戻したときにぶつからないように）
+        var other = isUndo ? _settings.Current.Hotkey : _settings.Current.UndoHotkey;
         if (WhyUnusable(spec, other, isUndo) is { } reason)
         {
             warning.Text = reason;
-            warning.Visibility = Visibility.Visible;
+            SetVisible(warning, true);
             return;
         }
 
         // いったん入力待ちをやめて（止めていたホットキーが戻る）、新しいキーを登録する
         EndCapture();
-        bool applied = isUndo ? _applyUndoHotkey(spec) : _applyHotkey(spec);
+        bool applied = isUndo ? _host.ApplyUndoHotkey(spec) : _host.ApplyHotkey(spec);
         if (applied)
         {
             _settings.Update(s =>
@@ -570,14 +831,14 @@ public partial class SettingsWindow : Window
                 if (isUndo) s.UndoHotkey = spec.ToString();
                 else s.Hotkey = spec.ToString();
             });
-            box.Text = spec.ToString();
+            box.Text = spec.ToDisplayString();
             warning.Visibility = Visibility.Collapsed;
         }
         else
         {
             // 他アプリとの衝突。元のホットキーを復元登録済み（App 側）なので表示は変えない
-            warning.Text = $"{spec} は、他のアプリが使っているため登録できませんでした。別のキーを指定してください。";
-            warning.Visibility = Visibility.Visible;
+            warning.Text = $"{spec.ToDisplayString()} は、他のアプリが使っているため登録できませんでした。Ctrl+Alt+V や F9 などをお試しください。";
+            SetVisible(warning, true);
         }
         changeButton.Focus();
     }
@@ -595,13 +856,15 @@ public partial class SettingsWindow : Window
         {
             (ModifierKeys.Alt, Key.F4 or Key.Tab or Key.Space or Key.Escape) => true,
             (ModifierKeys.Control, Key.C or Key.V or Key.X or Key.Z or Key.Y or Key.A or Key.S or Key.Escape) => true,
-            (ModifierKeys.Control | ModifierKeys.Shift, Key.Escape) => true,
+            (ModifierKeys.Control, Key.W or Key.F or Key.P or Key.N or Key.O or Key.T) => true,
+            (ModifierKeys.Control or ModifierKeys.Alt or ModifierKeys.Shift, Key.Return) => true,
+            (ModifierKeys.Control | ModifierKeys.Shift, Key.Escape or Key.T) => true,
             (ModifierKeys.Control | ModifierKeys.Alt, Key.Delete) => true,
             (ModifierKeys.Windows, Key.L or Key.D or Key.E or Key.R or Key.Tab) => true,
             _ => false,
         };
         if (reserved)
-            return $"{spec} は、コピーやウィンドウを閉じるなどの大事な操作に使われているため選べません。";
+            return $"{spec.ToDisplayString()} は、多くのアプリや Windows の操作に使われているため選べません。Ctrl+Alt+V や F9 などをお試しください。";
 
         if (HotkeySpec.TryParse(otherHotkey, out var other) && other == spec)
             return isUndo
@@ -626,16 +889,23 @@ public partial class SettingsWindow : Window
     {
         if (_initializing) return;
         bool enabled = StartupCheck.IsChecked == true;
-        _settings.Update(s => s.StartupEnabled = enabled);
         try
         {
             StartupManager.SetEnabled(enabled);
         }
         catch (Exception ex)
         {
-            ToastWindow.Show($"スタートアップ登録を変更できませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+            // 登録できなかったのに、できたように見せない
+            _initializing = true;
+            StartupCheck.IsChecked = !enabled;
+            _initializing = false;
+            StartupWarning.Text = $"自動起動の設定を変えられませんでした。{UserMessage.Describe(ex)}";
+            SetVisible(StartupWarning, true);
+            return;
         }
+        SetVisible(StartupWarning, false);
+        _settings.Update(s => s.StartupEnabled = enabled);
     }
 
-    private void OpenDictionaryButton_Click(object sender, RoutedEventArgs e) => _openDictionary();
+    private void OpenDictionaryButton_Click(object sender, RoutedEventArgs e) => _host.OpenDictionary();
 }

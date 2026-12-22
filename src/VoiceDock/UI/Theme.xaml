@@ -16,7 +16,7 @@
     <Color x:Key="ControlPressedColor">#FF44444C</Color>
     <Color x:Key="BorderColor">#FF3C3C44</Color>
     <!-- 押せる・入力できる部品の輪郭。背景との差がはっきり分かる明るさにする -->
-    <Color x:Key="ControlBorderColor">#FF5E5E6A</Color>
+    <Color x:Key="ControlBorderColor">#FF74747F</Color>
     <Color x:Key="FgColor">#FFE8E8EA</Color>
     <Color x:Key="SubFgColor">#FFA9A9B2</Color>
     <Color x:Key="DisabledFgColor">#FF7C7C86</Color>
@@ -124,6 +124,47 @@
     <!-- 注意の表示 -->
     <Style x:Key="WarnText" TargetType="TextBlock" BasedOn="{StaticResource SubText}">
         <Setter Property="Foreground" Value="{StaticResource WarnBrush}"/>
+    </Style>
+
+    <!-- 説明の続き。ふだんは畳んでおき、知りたいときだけ開く -->
+    <Style TargetType="Expander">
+        <Setter Property="Foreground" Value="{StaticResource FgBrush}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <ToggleButton x:Name="Header" HorizontalAlignment="Left" Cursor="Hand"
+                                      FocusVisualStyle="{StaticResource FocusVisual}"
+                                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                      AutomationProperties.Name="{TemplateBinding Header}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border Background="Transparent" Padding="2,3">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Path x:Name="Arrow" Data="M 0,0 L 4,4 L 0,8" Width="8" Height="9"
+                                                  Stroke="{StaticResource AccentBrush}" StrokeThickness="1.5" VerticalAlignment="Center"/>
+                                            <TextBlock Margin="6,0,0,0" Foreground="{StaticResource AccentBrush}" FontSize="12"
+                                                       Text="{Binding Header, RelativeSource={RelativeSource AncestorType=Expander}}"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Arrow" Property="Data" Value="M 0,2 L 4,6 L 8,2"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="Body" Margin="0,6,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="Body" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <!-- 区切り線 -->

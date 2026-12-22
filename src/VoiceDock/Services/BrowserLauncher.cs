@@ -314,7 +314,7 @@ public sealed class BrowserLauncher : IDisposable
             _log.Error("認識用ブラウザ (Microsoft Edge / Google Chrome) が見つかりませんでした");
             return false;
         }
-        LaunchedBrowserName = name;
+        LaunchedBrowserName = null;
 
         try
         {
@@ -362,6 +362,8 @@ public sealed class BrowserLauncher : IDisposable
                 // 異常終了時に取り残されたブラウザを次回起動で片付けられるよう PID を残す
                 SaveLaunchedPid(_process);
             }
+            // 起動に成功してから名前を出す（失敗したのに「使っています」と表示しないように）
+            LaunchedBrowserName = _process != null ? name : null;
             _log.Info($"認識用ブラウザを起動しました: {name} ({Path.GetFileName(exe)})");
 
             // 起動したプロセスがすぐ終了した場合、既存インスタンスへ処理を渡した可能性が高い。

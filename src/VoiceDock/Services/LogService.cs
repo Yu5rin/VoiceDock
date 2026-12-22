@@ -101,23 +101,27 @@ public sealed class LogService
     }
 
     /// <summary>保存済みのログファイルをすべて削除する（画面からの手動操作用）。</summary>
-    public int DeleteAllLogFiles()
+    /// <param name="failed">消せなかったファイルの数（フォルダを調べられなかった場合は 1）。</param>
+    /// <returns>消せたファイルの数。</returns>
+    public int DeleteAllLogFiles(out int failed)
     {
         lock (_sync)
         {
             int deleted = 0;
+            failed = 0;
             try
             {
                 if (!Directory.Exists(AppPaths.LogsDir)) return 0;
                 foreach (var file in Directory.GetFiles(AppPaths.LogsDir, "voicedock-*.log*"))
                 {
                     try { File.Delete(file); deleted++; }
-                    catch { /* 使用中のファイルは飛ばす */ }
+                    catch { failed++; /* 使用中のファイルは飛ばして、数だけ知らせる */ }
                 }
             }
             catch
             {
                 // 列挙に失敗しても画面は動かす
+                failed++;
             }
             return deleted;
         }

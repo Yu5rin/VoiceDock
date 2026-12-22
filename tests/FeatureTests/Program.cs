@@ -124,6 +124,53 @@ var utf8Csv = Path.Combine(home, "utf8.csv");
 File.WriteAllText(utf8Csv, "読み,表記\r\nやまだ,山田\r\n", new System.Text.UTF8Encoding(true));
 Check("CSV: UTF-8（BOM 付き）を読む", Csv.ReadText(utf8Csv).StartsWith("読み,表記"));
 
+// ── CSV の読み込みと貼り付け ──
+string CsvFile(string content)
+{
+    var path = Path.Combine(home, Guid.NewGuid().ToString("N") + ".csv");
+    File.WriteAllText(path, content, new System.Text.UTF8Encoding(true));
+    return path;
+}
+bool Rejects(Action read)
+{
+    try { read(); return false; }
+    catch (InvalidDataException) { return true; }
+}
+var snippetCsv = CsvFile("読み（発話）,入力する本文\r\n住所,東京都\r\n");
+var dictionaryCsv = CsvFile("読み・誤認識語,出したい表記,一致のしかた\r\nやまだ,山田,全体のみ\r\nさとう,,\r\n");
+var dictTable = dict.ReadCsv(dictionaryCsv);
+Check("CSV: 辞書を読む（見出しを除き、列の足りない行は飛ばした数に入れる。見出しは数えない）",
+    dictTable.Entries.Count == 1 && dictTable.Entries[0].WholeOnly && dictTable.Skipped == 1, $"{dictTable.Entries.Count} / {dictTable.Skipped}");
+Check("CSV: 調べただけでは辞書を変えない", dict.Entries.Count == 2);
+Check("CSV: 辞書に定型文の CSV は読ませない", Rejects(() => dict.ReadCsv(snippetCsv)));
+Check("CSV: 定型文に辞書の CSV は読ませない", Rejects(() => snip.ReadCsv(dictionaryCsv)));
+Check("CSV: 空のファイルは断る", Rejects(() => dict.ReadCsv(CsvFile(""))) && Rejects(() => snip.ReadCsv(CsvFile(""))));
+Check("CSV: 見出しだけのファイルは断る", Rejects(() => dict.ReadCsv(CsvFile("読み・誤認識語,出したい表記\r\n"))));
+Check("CSV: 列が多い別の形式は断る", Rejects(() => dict.ReadCsv(CsvFile("a,b,c,d\r\n"))) && Rejects(() => snip.ReadCsv(CsvFile("a,b,c\r\n"))));
+var snipTable = snip.ReadCsv(CsvFile("読み（発話）,入力する本文\r\n住所,\"1 行目\r\n2 行目\"\r\n署名,\r\n"));
+Check("CSV: 定型文の件数は、本文の無い行を除いて数える",
+    snipTable.Entries.Count == 1 && snipTable.Skipped == 1 && snipTable.Entries[0].Expansion == "1 行目\n2 行目");
+var pasted = DictionaryService.ParsePaste("読み\t表記\r\nやまだ\t山田\r\nひとつだけ\r\n\r\n");
+Check("貼り付け: 見出しと 1 列の行は飛ばす", pasted.Entries.Count == 1 && pasted.Skipped == 1, $"{pasted.Entries.Count} / {pasted.Skipped}");
+
+// ── 定型文と重なるコマンド語 ──
+var cmdSettings = new AppSettings { VoiceCommandsEnabled = true, KeyCommandsEnabled = true, UndoEnabled = true, RecognitionLanguage = "ja-JP" };
+Check("コマンド語: 「改行」「まる。」「送信」「戻して」は定型文にできない",
+    new[] { "改行", "まる。", "送信", "戻して" }.All(w => TextProcessor.IsCommandWord(w, cmdSettings)));
+Check("コマンド語: 普通の言葉は使える", !TextProcessor.IsCommandWord("住所", cmdSettings));
+cmdSettings.VoiceCommandsEnabled = false;
+Check("コマンド語: コマンドがオフなら使える", !TextProcessor.IsCommandWord("改行", cmdSettings));
+
+// ── 読み込みに失敗したときは保存しない ──
+var dictionaryJson = File.ReadAllText(AppPaths.DictionaryFile);
+File.WriteAllText(AppPaths.DictionaryFile, "こわれた内容");
+File.Delete(AppPaths.DictionaryFile + ".bak");
+var broken = new DictionaryService(log); broken.Load();
+Check("辞書: 読めないときは保存せず、失敗を返す",
+    broken.LoadFailed && !broken.Replace(new[] { new DictionaryEntry { Wrong = "a", Correct = "b" } })
+    && File.ReadAllText(AppPaths.DictionaryFile) == "こわれた内容");
+File.WriteAllText(AppPaths.DictionaryFile, dictionaryJson);
+
 // ── 一時的に読めないファイル ──
 var busy = Path.Combine(home, "busy.json");
 SafeFile.WriteAllText(busy, "old"); SafeFile.WriteAllText(busy, "new");

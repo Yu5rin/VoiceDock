@@ -54,6 +54,9 @@ public partial class App : Application
     private string? _preparedUpdateFile;
     private bool _preparingUpdate;
 
+    /// <summary>終了の途中か（画面が閉じるのに合わせて、裏のダウンロードを始めないため）。</summary>
+    private bool _exiting;
+
     /// <summary>使っていないかを確かめ、入れ替えるためのタイマー（ダウンロードが済んでから動かす）。</summary>
     private DispatcherTimer? _idleUpdateTimer;
 
@@ -68,6 +71,12 @@ public partial class App : Application
 
     /// <summary>認識用ブラウザを起動したときの「使うブラウザ」の指定。</summary>
     private BrowserChoice _launchedChoice;
+
+    /// <summary>認識用ブラウザや認識ブリッジの起動に失敗したままか。</summary>
+    private bool _launchFailed;
+
+    private bool IsEngineFailed() => _restarting == 0 && _bridge is not { IsConnected: true } &&
+                                     (_launchFailed || _browser == null || _browser.GaveUp);
 
     /// <summary>認識用ブラウザを起動し直している最中の数（設定画面の表示に使う）。</summary>
     private int _restarting;
@@ -97,12 +106,20 @@ public partial class App : Application
                 return;
             }
             // 起動の途中で失敗したまま続けると、トレイのアイコンが無いのに動き続け、次の起動もできなくなる
-            try { _log?.Error($"起動の途中でエラーが発生したため終了します: {args.Exception}"); } catch { /* 無視 */ }
+            // 例外の内容は画面に出さず、ログにだけ残す（ログの準備前に失敗した場合もあるので、無ければ作る）
+            try { (_log ??= new LogService()).Error($"起動の途中でエラーが発生したため終了します: {args.Exception}"); } catch { /* 無視 */ }
             try
             {
-                MessageDialog.Show(null, "VoiceDock を起動できませんでした",
-                    $"起動の途中でエラーが発生しました。\n\n{args.Exception.Message}\n\nログの保存先: {AppPaths.LogsDir}",
-                    MessageDialogKind.Danger, "閉じる");
+                if (MessageDialog.Show(null, "VoiceDock を起動できませんでした",
+                        "起動の途中で問題が起きました。もう一度起動してください。\n" +
+                        "続く場合は、ログの内容を確かめてください。\n\n" +
+                        $"ログの保存先: {AppPaths.LogsDir}",
+                        MessageDialogKind.Warning, "ログの場所を開く", "閉じる"))
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = AppPaths.LogsDir,
+                        UseShellExecute = true,
+                    });
             }
             catch { /* 知らせられなくても終了する */ }
             Shutdown();
@@ -247,7 +264,8 @@ public partial class App : Application
         {
             _log!.Info("認識エンジンの準備が完了しました");
             // 起動直後は認識できないため、準備が整ったことをトレイに反映する
-            _tray?.SetState(TrayState.Idle);
+            _launchFailed = false;
+            _controller?.RefreshTrayState();
         });
         // 選んだマイクが見つからないときは、既定のマイクで続けていることを知らせる
         _bridge.SelectedMicrophoneUnavailable += label => Dispatcher.BeginInvoke(() =>
@@ -275,13 +293,17 @@ public partial class App : Application
             _lastRelaunchUtc = DateTime.UtcNow;
             if (!_browser.Launch(_bridge.IssuePageUrl))
             {
+                _launchFailed = true;
                 _tray.SetState(TrayState.Error);
-                ToastWindow.Show("認識用ブラウザ (Edge/Chrome) が見つからず、音声認識を利用できません。", ToastKind.Error);
+                ToastWindow.Show("認識用ブラウザが見つからず、音声認識を利用できません。" +
+                                 "Microsoft Edge か Google Chrome を入れて、VoiceDock を起動し直してください。",
+                    ToastKind.Error, onClick: ShowSettings, actionHint: "クリックすると設定を開きます");
             }
         }
         catch (Exception ex)
         {
             _log.Error($"認識ブリッジの初期化に失敗しました: {ex.Message}");
+            _launchFailed = true;
             _tray.SetState(TrayState.Error);
             ToastWindow.Show($"認識エンジンを開始できませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
         }
@@ -289,7 +311,11 @@ public partial class App : Application
         var processor = new TextProcessor(_settings, _dictionary, _snippets);
         _controller = new RecordingController(_log, _settings, processor, _bridge, _tray, _overlay);
         _controller.ListeningChanged += listening => _tray!.SetListening(listening);
-        _tray.RecordToggleRequested += () => _controller!.ToggleFromMenu();
+        _tray.RecordToggleRequested += target => _controller!.ToggleFromMenu(target);
+        _controller.EngineFailed = IsEngineFailed;
+        _controller.RestartEngine = RestartBrowser;
+        _tray.EngineFailed = IsEngineFailed;
+        _controller.RefreshTrayState();
         // メニューを開いた時点で入力先は前面でなくなっているため、入力したウィンドウへ戻してから取り消す
         _tray.UndoRequested += () => _controller!.UndoLastInjection("トレイメニュー", reactivateTarget: true);
         _tray.CanStart = () => _bridge is { IsConnected: true };
@@ -322,6 +348,8 @@ public partial class App : Application
         _watchdog.Tick += (_, _) =>
         {
             if (_browser == null || _bridge == null) return;
+            // 切断や起動の失敗を、トレイの表示に反映する
+            _controller?.RefreshTrayState();
 
             // 生きているかどうかは、プロセスの有無ではなく認識ブリッジへの接続で判断する。
             //
@@ -342,7 +370,7 @@ public partial class App : Application
             {
                 if (_gaveUpNotified) return;
                 _gaveUpNotified = true;
-                _tray!.SetState(TrayState.Error);
+                _controller?.RefreshTrayState();
                 ToastWindow.Show("認識用ブラウザを起動できないため、音声入力を利用できません。" +
                                  "設定で使用ブラウザをご確認いただくか、トレイメニューの「トラブル解決 → 認識エンジンを再起動」をお試しください。",
                                  ToastKind.Error);
@@ -408,10 +436,20 @@ public partial class App : Application
         // 初回起動ガイド。どこにいるのか（トレイ）と、最初にすることを伝える
         if (!_settings.Current.FirstRunDone)
         {
-            _settings.Update(s => s.FirstRunDone = true);
-            ToastWindow.Show($"VoiceDock へようこそ。文字を入れたい場所にカーソルを置き、{HotkeySpec.Display(_settings.Current.Hotkey)} を押して話すと入力されます。" +
-                             "設定は、画面右下（タスクトレイ）のマイクのアイコンを右クリックして開けます。",
-                ToastKind.Info, onClick: ShowSettings, actionHint: "クリックすると設定を開きます");
+            var key = HotkeySpec.Display(_settings.Current.Hotkey);
+            const string where = "設定は、画面右下（タスクトレイ）のマイクのアイコンをクリックして開けます。";
+            bool engineOk = !_launchFailed;
+            bool hotkeyOk = _hotkey.IsRecordRegistered;
+            var guide = !engineOk
+                ? "VoiceDock へようこそ。このままでは音声入力を使えません。Microsoft Edge か Google Chrome を入れて、" +
+                  "VoiceDock を起動し直してください。"
+                : !hotkeyOk
+                    ? $"VoiceDock へようこそ。ホットキー {key} を登録できなかったため、設定で別のキーに変えてください。"
+                    : $"VoiceDock へようこそ。文字を入れたい場所にカーソルを置き、{key} を押して話すと入力されます。";
+            // 読み終える前に消えないよう、クリックするまで残す。案内どおりに使えないうちは、次の起動でも出す
+            ToastWindow.Show(guide + where, ToastKind.Info, onClick: ShowSettings, actionHint: "クリックすると設定を開きます",
+                persistent: true,
+                onDismissed: engineOk && hotkeyOk ? () => _settings.Update(s => s.FirstRunDone = true) : null);
         }
 
         // 更新で再起動した直後は、更新できたことを知らせる（自動で入れ替えた場合、利用者は再起動に気づいていない）
@@ -507,7 +545,7 @@ public partial class App : Application
     /// 新しい版を裏でダウンロードし、使っていないときに入れ替えるよう待つ。
     /// ダウンロードに失敗したら、これまでどおり更新画面で知らせる。
     /// </summary>
-    private async Task PrepareAutoUpdateAsync(UpdateInfo info)
+    private async Task PrepareAutoUpdateAsync(UpdateInfo info, bool showWindowOnFailure = true)
     {
         if (_updater == null || _preparingUpdate) return;
         if (_preparedUpdate != null && _preparedUpdate.Version >= info.Version) return;
@@ -517,6 +555,12 @@ public partial class App : Application
         {
             _log?.Info($"新しい版 {info.Version} を裏でダウンロードします（使っていないときに自動で入れ替えます）");
             var file = await _updater.DownloadAsync(info, progress: null);
+            // ダウンロードの間に「この版は入れない」を選んだ場合は、使わずに捨てる
+            if (IsSkipped(info))
+            {
+                _updater.CancelDownload(info);
+                return;
+            }
             _preparedUpdate = info;
             _preparedUpdateFile = file;
             ToastWindow.Show($"新しい版 v{info.Version} を用意しました。使っていないときに自動で入れ替えます" +
@@ -527,7 +571,9 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            _log?.Warn($"新しい版を裏でダウンロードできませんでした。更新画面で知らせます: {ex.Message}");
+            if (IsSkipped(info)) return;
+            _log?.Warn($"新しい版を裏でダウンロードできませんでした: {ex.Message}");
+            if (!showWindowOnFailure) return;
             // 作業中のアプリからフォーカスを奪わない。話している最中は通知だけにする
             if (_controller is { IsListening: true })
                 ToastWindow.Show($"新しい版 v{info.Version} があります。トレイメニューから更新できます。",
@@ -563,6 +609,12 @@ public partial class App : Application
             _preparedUpdateFile = null;
             return;
         }
+        // 「この版は入れない」を選んだ版へは、入れ替えない
+        if (IsSkipped(info))
+        {
+            DiscardPreparedUpdate();
+            return;
+        }
         // 途中で設定をオフにした場合は、更新画面での確認に戻す
         if (!_settings.Current.AutoApplyUpdate)
         {
@@ -593,6 +645,17 @@ public partial class App : Application
         ToastWindow.Show("新しい版へ自動で入れ替えられませんでした。トレイメニューのいちばん上から更新してください。", ToastKind.Warning);
     }
 
+    private bool IsSkipped(UpdateInfo info) => _settings?.Current.SkippedVersion == info.Version.ToString();
+
+    /// <summary>裏で用意した更新を取り消し、ダウンロードしたファイルも消す。</summary>
+    private void DiscardPreparedUpdate()
+    {
+        _idleUpdateTimer?.Stop();
+        if (_preparedUpdate != null) _updater?.CancelDownload(_preparedUpdate);
+        _preparedUpdate = null;
+        _preparedUpdateFile = null;
+    }
+
     /// <param name="activate">
     /// 画面を前面に出してキー入力を受け取るか。自動の確認で見つけたときは false
     /// （作業中のアプリからフォーカスを奪わない）。
@@ -605,14 +668,25 @@ public partial class App : Application
             if (activate) _updateWindow.Activate();
             return;
         }
-        var window = new UpdateWindow(_updater, info, _settings!, () => ExitApplication(force: true))
+        // 更新は再起動を伴うため、登録していない入力がある画面は、先に閉じてよいか確かめる
+        var window = new UpdateWindow(_updater, info, _settings!,
+            () => TryCloseWindow(_dictionaryWindow) && TryCloseWindow(_snippetWindow),
+            () => ExitApplication(force: true))
         {
             ShowActivated = activate,
         };
         window.Closed += (_, _) =>
         {
-            // 「この版はスキップ」を選んだら、保留中の案内とトレイの印も取り下げる
-            if (!window.Skipped) return;
+            if (!window.Skipped)
+            {
+                // 画面で「自動で入れ替える」と案内しているため、手動の確認から開いた場合も裏で用意する
+                if (!_exiting && window.AutoApplyExpected)
+                    _ = PrepareAutoUpdateAsync(info, showWindowOnFailure: false);
+                return;
+            }
+            // 「この版は入れない」を選んだら、裏の用意を取り消し、保留中の案内とトレイの印も取り下げる
+            _updater.CancelDownload(info);
+            if (_preparedUpdate?.Version == info.Version) DiscardPreparedUpdate();
             if (_pendingUpdate?.Version == info.Version)
             {
                 _pendingUpdate = null;
@@ -686,13 +760,24 @@ public partial class App : Application
 
     private void ShowAbout()
     {
-        MessageDialog.Show(null, "VoiceDock について",
+        const string url = "https://github.com/Yu5rin/VoiceDock";
+        var answer = MessageDialog.ShowChoice(null, "VoiceDock について",
             $"VoiceDock v{UpdateService.CurrentVersion}\n\n" +
             "話した言葉を、いま使っているアプリの入力欄へそのまま入力する、Windows 用の音声入力ツールです。\n\n" +
             $"データの保存先:\n{AppPaths.Root}\n\n" +
             "ライセンス: MIT License\n" +
-            "https://github.com/Yu5rin/VoiceDock",
-            MessageDialogKind.Info, "閉じる");
+            url,
+            MessageDialogKind.Info, "閉じる", "配布ページを開く", null);
+        if (answer != MessageDialogResult.Secondary) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            _log?.Warn($"配布ページを開けませんでした: {ex.Message}");
+            ToastWindow.Show($"配布ページを開けませんでした。{url}", ToastKind.Warning);
+        }
     }
 
     /// <summary>
@@ -883,12 +968,14 @@ public partial class App : Application
         if (restarted)
         {
             _gaveUpNotified = false;
-            _tray?.SetState(_controller is { IsListening: true } ? TrayState.Recording : TrayState.Idle);
+            _launchFailed = false;
+            _controller?.RefreshTrayState();
             if (announce) ToastWindow.Show($"認識エンジンを再起動しました（{_browser.LaunchedBrowserName}）。");
         }
         else
         {
-            _tray?.SetState(TrayState.Error);
+            _launchFailed = true;
+            _controller?.RefreshTrayState();
             ToastWindow.Show("認識用ブラウザを起動できませんでした。Microsoft Edge か Google Chrome がインストールされているかご確認ください。",
                 ToastKind.Error);
         }
@@ -932,7 +1019,7 @@ public partial class App : Application
             BringToFront(_snippetWindow);
             return;
         }
-        _snippetWindow = new SnippetWindow(_snippets, _log!);
+        _snippetWindow = new SnippetWindow(_snippets, _log!, ShowSettings);
         _snippetWindow.Show();
         _snippetWindow.Activate();
     }
@@ -1016,9 +1103,33 @@ public partial class App : Application
             BringToFront(_diagnosticsWindow);
             return;
         }
-        _diagnosticsWindow = new DiagnosticsWindow(_settings, _bridge, _browser, _hotkey, _controller, ShowLog);
+        _diagnosticsWindow = new DiagnosticsWindow(_settings, _bridge, _browser, _hotkey, _controller, ShowLog,
+            ShowMicrophoneSettings, ShowAppRulesFor);
         _diagnosticsWindow.Show();
         _diagnosticsWindow.Activate();
+    }
+
+    /// <summary>設定画面を、マイクの欄がある「音声入力」のタブで開く。</summary>
+    private void ShowMicrophoneSettings()
+    {
+        ShowSettings();
+        if (_settingsWindow != null) _settingsWindow.Tabs.SelectedIndex = 0;
+    }
+
+    /// <summary>アプリ別の設定を、指定したアプリを選んだ状態（未登録なら名前を入れた状態）で開く。</summary>
+    private void ShowAppRulesFor(string appName)
+    {
+        ShowAppRules();
+        if (_appRulesWindow == null) return;
+        var row = _appRulesWindow.Grid.Items.OfType<AppRulesWindow.Row>()
+            .FirstOrDefault(r => string.Equals(r.AppName, appName, StringComparison.OrdinalIgnoreCase));
+        if (row == null)
+        {
+            _appRulesWindow.AppCombo.Text = appName;
+            return;
+        }
+        _appRulesWindow.Grid.SelectedItem = row;
+        _appRulesWindow.Grid.ScrollIntoView(row);
     }
 
     private void ShowLog()
@@ -1052,6 +1163,7 @@ public partial class App : Application
             }
         }
         WindowBehavior.ForceClosing = force;
+        _exiting = true;
         _log?.Info("VoiceDock を終了します");
         Shutdown();
     }

@@ -28,7 +28,16 @@
                             <Button DockPanel.Dock="Right" Content="最新の状態にする" Click="Refresh_Click"/>
                             <TextBlock Text="VoiceDock の状態" Style="{StaticResource SectionTitle}" Margin="0" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <StackPanel x:Name="StatusPanel" Margin="0,8,0,0"/>
+                        <TextBlock x:Name="ProblemSummary" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                        <StackPanel x:Name="ProblemPanel" Margin="0,4,0,0"/>
+                        <WrapPanel Margin="0,4,0,0">
+                            <Button Content="VoiceDock のマイク設定を開く" Margin="0,4,8,0" Click="MicSettings_Click"/>
+                            <Button Content="Windows のマイク設定を開く" Margin="0,4,0,0" Click="WindowsMic_Click"
+                                    ToolTip="Windows の「プライバシーとセキュリティ → マイク」を開きます"/>
+                        </WrapPanel>
+                        <Expander Header="ほかの状態を見る" Margin="0,8,0,0">
+                            <StackPanel x:Name="DetailPanel" Margin="0,4,0,0"/>
+                        </Expander>
                     </StackPanel>
                 </Border>
 
@@ -37,15 +46,18 @@
                     <StackPanel>
                         <TextBlock Text="入力先のアプリを調べる" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
                         <TextBlock Style="{StaticResource SubText}" Margin="0,0,0,10"
-                                   Text="ボタンを押したら 5 秒以内に、調べたいアプリの入力欄をクリックしてください。そのアプリでの文字の入れ方・改行のキー・IME の状態を調べます。"/>
+                                   Text="ボタンを押し、5 秒以内に調べたいアプリの入力欄をクリックしてください。"/>
                         <DockPanel>
                             <Button x:Name="ProbeButton" DockPanel.Dock="Left" Content="5 秒後に調べる" Click="Probe_Click"
                                     VerticalAlignment="Top"/>
                             <!-- 長い案内が切れないよう、折り返して表示する -->
                             <TextBlock x:Name="ProbeCountdown" Margin="12,0,0,0" VerticalAlignment="Center"
-                                       Style="{StaticResource WarnText}"/>
+                                       Style="{StaticResource SubText}" AutomationProperties.LiveSetting="Polite"/>
                         </DockPanel>
                         <StackPanel x:Name="ProbePanel" Margin="0,8,0,0"/>
+                        <Button x:Name="ProbeRuleButton" Content="このアプリの入れ方を変える…" Margin="0,8,0,0"
+                                HorizontalAlignment="Left" Visibility="Collapsed" Click="AppRule_Click"
+                                ToolTip="アプリ別の設定を開きます。一覧に無いアプリは名前を入れておくので、追加してください"/>
                     </StackPanel>
                 </Border>
 
@@ -54,14 +66,18 @@
                     <StackPanel>
                         <TextBlock Text="テスト入力" Style="{StaticResource SectionTitle}" Margin="0,0,0,4"/>
                         <TextBlock Style="{StaticResource SubText}" Margin="0,0,0,10"
-                                   Text="ボタンを押したら 5 秒以内に、試したいアプリの入力欄をクリックしてください。音声入力と同じ方法で「VoiceDock のテスト入力です。123 ABC」と入力します。文字が入らない・崩れるときは、「アプリ別の設定」で、そのアプリの文字の入れ方を変えてみてください。"/>
+                                   Text="同じ手順で、音声入力と同じ方法のテスト文を入力します（入力先も調べます）。"/>
                         <DockPanel>
                             <Button x:Name="TestButton" DockPanel.Dock="Left" Content="5 秒後にテスト入力" Click="Test_Click"
                                     VerticalAlignment="Top"/>
                             <TextBlock x:Name="TestCountdown" Margin="12,0,0,0" VerticalAlignment="Center"
-                                       Style="{StaticResource WarnText}"/>
+                                       Style="{StaticResource SubText}" AutomationProperties.LiveSetting="Polite"/>
                         </DockPanel>
-                        <TextBlock x:Name="TestResult" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="TestResult" Margin="0,8,0,0" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite"/>
+                        <Button x:Name="TestRuleButton" Content="このアプリの入れ方を変える…" Margin="0,8,0,0"
+                                HorizontalAlignment="Left" Visibility="Collapsed" Click="AppRule_Click"
+                                ToolTip="アプリ別の設定を開きます。一覧に無いアプリは名前を入れておくので、追加してください"/>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -69,7 +85,7 @@
 
         <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
             <Button Content="結果をコピー" Margin="0,0,8,0" Click="Copy_Click"
-                    ToolTip="問い合わせや調査のときに貼り付けられるよう、この画面の内容を文字でコピーします（音声入力の内容は含みません）"/>
+                    ToolTip="この画面の内容を文字でコピーします。音声入力の内容は含みません。マイクの名前は含まれます"/>
             <Button Content="ログ…" Margin="0,0,8,0" Click="ShowLog_Click"/>
             <Button DockPanel.Dock="Right" Content="閉じる" MinWidth="88" IsCancel="True" Click="Close_Click"/>
         </DockPanel>

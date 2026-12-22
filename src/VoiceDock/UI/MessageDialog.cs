@@ -40,6 +40,9 @@ public static class MessageDialog
         string primaryText, string? secondaryText, string? cancelText)
     {
         var result = MessageDialogResult.Cancel;
+        // 他の画面と同じく、Windows の「テキストのサイズ」に合わせて中身を拡大する
+        double scale = WindowBehavior.TextScale();
+        double maxWidth = Math.Min(560 * scale, SystemParameters.WorkArea.Width);
         var window = new Window
         {
             Title = title,
@@ -47,14 +50,17 @@ public static class MessageDialog
             SizeToContent = SizeToContent.WidthAndHeight,
             ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = owner == null,
-            MinWidth = 380,
-            MaxWidth = 560,
+            MinWidth = Math.Min(380 * scale, maxWidth),
+            MaxWidth = maxWidth,
+            MaxHeight = SystemParameters.WorkArea.Height,
             WindowStartupLocation = owner != null ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
         };
         if (owner is { IsLoaded: true }) window.Owner = owner;
         AppTheme.ApplyToWindow(window);
 
-        var root = new StackPanel { Margin = new Thickness(24, 22, 24, 18) };
+        // 長い本文は中だけを縦に送り、見出しとボタンは常に見えるようにする
+        var root = new DockPanel { Margin = new Thickness(24, 22, 24, 18) };
+        if (scale > 1) root.LayoutTransform = new ScaleTransform(scale, scale);
 
         var heading = new TextBlock
         {
@@ -64,9 +70,10 @@ public static class MessageDialog
         };
         if (kind == MessageDialogKind.Danger) heading.Foreground = (Brush)Application.Current.FindResource("DangerBrush");
         else if (kind == MessageDialogKind.Warning) heading.Foreground = (Brush)Application.Current.FindResource("WarnBrush");
+        DockPanel.SetDock(heading, Dock.Top);
         root.Children.Add(heading);
 
-        root.Children.Add(new TextBox
+        var body = new TextBox
         {
             // 保存先のパスなどを写せるよう、選択できる文字にする（見た目は普通の文章）
             Text = message,
@@ -78,18 +85,30 @@ public static class MessageDialog
             TextWrapping = TextWrapping.Wrap,
             MaxWidth = 500,
             HorizontalAlignment = HorizontalAlignment.Left,
-        });
-
-        var buttons = new StackPanel
+        };
+        var scroller = new ScrollViewer
         {
-            Orientation = Orientation.Horizontal,
+            Content = body,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Focusable = false,
+        };
+        // 本文の欄がホイールを受け取ってしまうため、外側で送る
+        scroller.PreviewMouseWheel += (_, e) =>
+        {
+            scroller.ScrollToVerticalOffset(scroller.VerticalOffset - e.Delta / 3.0);
+            e.Handled = true;
+        };
+
+        // ボタンが横に入りきらないときは折り返す
+        var buttons = new WrapPanel
+        {
             HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0, 22, 0, 0),
+            Margin = new Thickness(0, 14, 0, 0),
         };
 
         Button Make(string text, MessageDialogResult value, string? styleKey)
         {
-            var button = new Button { Content = text, MinWidth = 96, Margin = new Thickness(8, 0, 0, 0) };
+            var button = new Button { Content = text, MinWidth = 96, Margin = new Thickness(8, 8, 0, 0) };
             if (styleKey != null) button.Style = (Style)Application.Current.FindResource(styleKey);
             // フォーカスのあるボタンを Enter で押せるようにする（付けないと、Enter は常に既定のボタンへ行く）
             System.Windows.Input.KeyboardNavigation.SetAcceptsReturn(button, true);
@@ -118,10 +137,17 @@ public static class MessageDialog
         buttons.Children.Add(primary);
         if (secondary != null) buttons.Children.Add(secondary);
         if (cancel != null) buttons.Children.Add(cancel);
+        DockPanel.SetDock(buttons, Dock.Bottom);
         root.Children.Add(buttons);
+        root.Children.Add(scroller);   // 最後に足したものが、残りの高さを使う
 
         window.Content = root;
-        window.Loaded += (_, _) => (danger && cancel != null ? cancel : primary).Focus();
+        window.Loaded += (_, _) =>
+        {
+            // 本文が入りきらないときは、キーボードでも送れるようにする
+            scroller.Focusable = scroller.ScrollableHeight > 0;
+            (danger && cancel != null ? cancel : primary).Focus();
+        };
         window.ShowDialog();
         return result;
     }

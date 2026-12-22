@@ -6,24 +6,36 @@
         Style="{StaticResource WindowStyle}"
         WindowStartupLocation="CenterScreen"
         Closing="Window_Closing">
-    <Grid Margin="24,20,24,18">
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False">
+    <!-- 高さは ListWindowParts.FitToViewport で画面に合わせる -->
+    <Grid x:Name="RootGrid" Margin="24,20,24,18" Height="600">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition x:Name="ListRow" Height="*" MinHeight="180"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Text="辞書" Style="{StaticResource PageTitle}"/>
-        <TextBlock Grid.Row="1" Style="{StaticResource SubText}" Margin="0,4,0,14"
-                   Text="認識された文字を、登録した表記に置き換えます。「やまだ」のように読みで登録すると、「ヤマダ」と認識されたときにも当たります。別の漢字になってしまう言葉は、実際に出てくる文字をそのまま登録してください。"/>
+        <StackPanel Grid.Row="1" Margin="0,4,0,10">
+            <TextBlock Style="{StaticResource SubText}" Text="認識された文字を、登録した表記に置き換えます。"/>
+            <Expander Header="登録のしかた">
+                <TextBlock Style="{StaticResource SubText}"
+                           Text="「やまだ」のように読みで登録すると、「ヤマダ」と認識されたときにも当たります。別の漢字になってしまう言葉は、実際に出てくる文字をそのまま登録してください。一覧の項目を選ぶと、上の欄で書き直せます。"/>
+            </Expander>
+            <Border x:Name="LoadFailedBanner" Style="{StaticResource FormPanel}" Margin="0,8,0,0" Visibility="Collapsed"
+                    BorderBrush="{StaticResource DangerBrush}">
+                <TextBlock x:Name="LoadFailedText" Style="{StaticResource SubText}" Foreground="{StaticResource DangerBrush}"
+                           AutomationProperties.LiveSetting="Assertive"/>
+            </Border>
+        </StackPanel>
 
         <!-- 登録フォーム -->
-        <Border Grid.Row="2" Style="{StaticResource FormPanel}" Margin="0,0,0,12">
+        <Border Grid.Row="2" x:Name="FormPanel" Style="{StaticResource FormPanel}" Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -35,9 +47,11 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="読み・誤って認識される言葉（例: やまだ）" Style="{StaticResource FieldLabel}"/>
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="読み・誤って認識される言葉（例: やまだ）" TextWrapping="Wrap" Style="{StaticResource FieldLabel}"/>
                 <TextBox Grid.Row="1" Grid.Column="0" x:Name="WrongBox"
                          AutomationProperties.Name="読み・誤って認識される言葉"
                          ToolTip="例: やまだ / せいきゅうナンバー"/>
@@ -52,17 +66,17 @@
                           Content="話した言葉全体が一致したときだけ置き換える"
                           ToolTip="「角 → Kado」のような短い語は、「三角」「角度」の中にも当たってしまいます。オンにすると「角」とだけ話したときに限り置き換えます"/>
 
-                <DockPanel Grid.Row="3" Grid.ColumnSpan="3" Margin="0,12,0,0" LastChildFill="True">
+                <TextBlock Grid.Row="3" Grid.ColumnSpan="3" x:Name="ShortWordWarning" Style="{StaticResource WarnText}"
+                           Margin="27,4,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+
+                <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,12,0,0">
                     <Button x:Name="PrimaryButton" Content="追加" Style="{StaticResource PrimaryButton}"
                             Click="Primary_Click" ToolTip="Enter キーでも実行できます"/>
                     <Button x:Name="NewButton" Content="入力欄を空にする" Margin="8,0,0,0" Click="New_Click"
                             ToolTip="入力欄を空にして、新しく登録する状態に戻します"/>
-                    <Button x:Name="UndoDeleteButton" DockPanel.Dock="Right" Content="元に戻す" Margin="8,0,0,0"
-                            Style="{StaticResource LinkButton}" VerticalAlignment="Center" Visibility="Collapsed"
-                            Click="UndoDelete_Click" ToolTip="いま削除した項目を元に戻します"/>
-                    <TextBlock x:Name="FormStatus" Style="{StaticResource SubText}" Margin="12,0,0,0"
-                               VerticalAlignment="Center"/>
-                </DockPanel>
+                </StackPanel>
+                <TextBlock Grid.Row="5" Grid.ColumnSpan="3" x:Name="FormStatus" Style="{StaticResource SubText}"
+                           Margin="0,6,0,0" MinHeight="18" AutomationProperties.LiveSetting="Polite"/>
             </Grid>
         </Border>
 
@@ -77,7 +91,7 @@
                        Foreground="{StaticResource SubFgBrush}"/>
             <TextBox Grid.Column="1" x:Name="SearchBox" TextChanged="SearchBox_TextChanged"
                      AutomationProperties.Name="検索"
-                     ToolTip="読み・表記のどちらでも探せます（Ctrl+F）"/>
+                     ToolTip="読み・表記のどちらでも探せます（Ctrl+F）。Esc で消せます"/>
             <TextBlock Grid.Column="2" x:Name="CountText" Style="{StaticResource SubText}"
                        VerticalAlignment="Center" Margin="10,0,0,0"/>
         </Grid>
@@ -89,12 +103,35 @@
                       IsReadOnly="True" CanUserSortColumns="True" CanUserReorderColumns="False"
                       SelectionUnit="FullRow" SelectionMode="Extended"
                       SelectionChanged="Grid_SelectionChanged"
+                      RowStyle="{StaticResource MarkedRow}"
+                      KeyboardNavigation.TabNavigation="Once"
+                      AutomationProperties.Name="辞書の一覧"
                       Background="{StaticResource PanelBrush}">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="読み・誤って認識される言葉" Binding="{Binding Wrong}" Width="*"/>
-                    <DataGridTextColumn Header="出したい表記" Binding="{Binding Correct}" Width="*"/>
-                    <DataGridTextColumn Header="一致" Binding="{Binding MatchLabel}" Width="72"/>
-                    <DataGridTextColumn Header="使用回数" Binding="{Binding UseCount}" Width="72"/>
+                    <DataGridTextColumn Header="読み" Binding="{Binding Wrong}" Width="*">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding Wrong}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="出したい表記" Binding="{Binding Correct}" Width="*">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding Correct}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
+                    <DataGridTextColumn Header="一致" Binding="{Binding MatchLabel}" Width="100"/>
+                    <DataGridTextColumn Header="使用回数" Binding="{Binding UseCount}" Width="72">
+                        <DataGridTextColumn.HeaderStyle>
+                            <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource {x:Type DataGridColumnHeader}}">
+                                <Setter Property="ToolTip" Value="この画面を開いた時点の回数です"/>
+                            </Style>
+                        </DataGridTextColumn.HeaderStyle>
+                    </DataGridTextColumn>
                     <DataGridTextColumn Header="最後に使った日" Binding="{Binding LastUsed, StringFormat=yyyy/MM/dd}" Width="100"/>
                 </DataGrid.Columns>
             </DataGrid>
@@ -103,28 +140,45 @@
                        TextAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
         </Grid>
 
-        <WrapPanel Grid.Row="5" Margin="0,10,0,0">
-            <Button x:Name="DeleteButton" Content="選んだ項目を削除" Margin="0,0,8,4" Click="DeleteRows_Click"
-                    Style="{StaticResource DangerButton}" IsEnabled="False"
+        <!-- 削除や一括の操作の結果と、元に戻す -->
+        <DockPanel Grid.Row="5" Margin="0,6,0,0" MinHeight="18">
+            <Button x:Name="UndoButton" DockPanel.Dock="Right" Content="元に戻す" Margin="12,0,0,0"
+                    Style="{StaticResource LinkButton}" VerticalAlignment="Top" Visibility="Collapsed"
+                    Click="Undo_Click"/>
+            <TextBlock x:Name="ListStatus" Style="{StaticResource SubText}" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+
+        <Grid Grid.Row="6" Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="DeleteButton" Content="選んだ項目を削除" Margin="0,0,16,4" VerticalAlignment="Top"
+                    Click="DeleteRows_Click" Style="{StaticResource DangerButton}" IsEnabled="False"
                     ToolTip="Delete キーでも削除できます"/>
-            <Button Content="Excel から貼り付け" Margin="0,0,8,4" Click="Paste_Click"
-                    ToolTip="Excel で 2 列（読み・表記）をコピーしてから押してください。一覧を選んで Ctrl+V でも貼り付けられます。3 列目に「全体のみ」と書いた行は、話した言葉全体が一致したときだけ置き換えます。同じ読みがあれば上書きします"/>
-            <Button Content="CSV に書き出す…" Margin="0,0,8,4" Click="Export_Click"
-                    ToolTip="書き出したファイルには社内の用語や人名が含まれます。持ち出しや保存先に注意してください"/>
-            <Button Content="CSV から読み込む…" Margin="0,0,8,4" Click="Import_Click"/>
-        </WrapPanel>
-        <TextBlock Grid.Row="6" Style="{StaticResource SubText}" Margin="0,2,0,0"
-                   Text="一覧の項目を選ぶと、上の欄で書き直せます。使用回数は、この画面を開いた時点の回数です。"/>
+            <!-- まとめて扱う操作は、削除と分けて右に寄せる -->
+            <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                <Button x:Name="PasteButton" Content="Excel から貼り付け" Margin="8,0,0,4" Click="Paste_Click"
+                        ToolTip="Excel で 2 列（読み・表記）をコピーしてから押してください。一覧を選んで Ctrl+V でも貼り付けられます。3 列目に「全体のみ」と書いた行は、話した言葉全体が一致したときだけ置き換えます。同じ読みがあれば上書きします"/>
+                <Button x:Name="ExportButton" Content="CSV に書き出す…" Margin="8,0,0,4" Click="Export_Click"
+                        ToolTip="書き出したファイルには社内の用語や人名が含まれます。持ち出しや保存先に注意してください"/>
+                <Button x:Name="ImportButton" Content="CSV から読み込む…" Margin="8,0,0,4" Click="Import_Click"/>
+            </WrapPanel>
+        </Grid>
 
         <!-- 試し入力 -->
-        <Border Grid.Row="7" Style="{StaticResource FormPanel}" Margin="0,12,0,0">
-            <StackPanel>
-                <TextBlock Text="試す — 認識されそうな文章を入れると、置き換えた後の結果を表示します（例: ヤマダさんに連絡）"
-                           Style="{StaticResource FieldLabel}"/>
-                <TextBox x:Name="TryBox" TextChanged="TryBox_TextChanged"
-                         AutomationProperties.Name="試す"/>
-                <TextBlock x:Name="TryResult" Margin="0,6,0,0" TextWrapping="Wrap"/>
-            </StackPanel>
-        </Border>
+        <Expander Grid.Row="7" Header="試す（登録済みの辞書で置き換えた結果を見る）" Margin="0,8,0,0">
+            <Border Style="{StaticResource FormPanel}">
+                <StackPanel>
+                    <TextBlock Text="認識されそうな文章（例: ヤマダさんに連絡）。上の欄に入力中の内容は含みません。"
+                               Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="TryBox" TextChanged="TryBox_TextChanged"
+                             AutomationProperties.Name="試す"/>
+                    <TextBlock x:Name="TryResult" Margin="0,6,0,0" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+            </Border>
+        </Expander>
     </Grid>
+    </ScrollViewer>
 </Window>

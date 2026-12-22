@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -47,11 +48,17 @@ public partial class DictionaryWindow : Window
 
         WrongBox.KeyDown += FormBox_KeyDown;
         CorrectBox.KeyDown += FormBox_KeyDown;
+        WrongBox.TextChanged += (_, _) => UpdateShortWordWarning();
+        WholeOnlyCheck.Checked += (_, _) => UpdateShortWordWarning();
+        WholeOnlyCheck.Unchecked += (_, _) => UpdateShortWordWarning();
         Grid.PreviewKeyDown += Grid_PreviewKeyDown;
         PreviewKeyDown += Window_PreviewKeyDown;
 
+        ListWindowParts.FitToViewport(Scroller, RootGrid, ListRow);
+
         ClearForm();
         UpdateListState();
+        if (_dictionary.LoadFailed) ShowLoadFailed();
         Loaded += (_, _) => WrongBox.Focus();
     }
 
@@ -63,6 +70,7 @@ public partial class DictionaryWindow : Window
     /// </summary>
     public void PrefillWrong(string text)
     {
+        if (_dictionary.LoadFailed) return;
         // 書きかけの内容を黙って消さない
         if (HasUnsavedInput() && !ConfirmDiscard()) return;
         _loadingForm = true;
@@ -72,7 +80,8 @@ public partial class DictionaryWindow : Window
         WrongBox.Text = text.Trim();
         WrongBox.Focus();
         WrongBox.SelectAll();
-        FormStatus.Text = "誤認識された部分だけを残し、右に正しい表記を入力して［追加］してください。";
+        if (!_dictionary.LoadFailed)
+            ListWindowParts.Report(FormStatus, "誤認識された部分だけを残し、右に正しい表記を入力して［追加］してください。");
     }
 
     private void FormBox_KeyDown(object sender, KeyEventArgs e)
@@ -99,21 +108,36 @@ public partial class DictionaryWindow : Window
         WrongBox.Focus();
     }
 
+    /// <summary>1〜2 文字の言葉は、ほかの言葉の中にも当たることを知らせる。</summary>
+    private void UpdateShortWordWarning()
+    {
+        var word = WrongBox.Text.Trim();
+        bool show = word.Length is 1 or 2 && WholeOnlyCheck.IsChecked != true;
+        ShortWordWarning.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        var text = show
+            ? $"「{word}」は短いため、ほかの言葉の中にあっても置き換わります（「角」なら「三角」の中の「角」も）。避けるには、上にチェックを入れてください。"
+            : "";
+        if (text == ShortWordWarning.Text) return;
+        ShortWordWarning.Text = text;
+        ListWindowParts.Announce(ShortWordWarning);
+    }
+
     /// <summary>フォームの内容で追加（新規）または更新（編集中）する。</summary>
     private void Submit()
     {
+        if (_dictionary.LoadFailed) return;
         var wrong = WrongBox.Text.Trim();
         var correct = CorrectBox.Text.Trim();
 
         if (wrong.Length == 0)
         {
-            FormStatus.Text = "読み・誤認識語を入力してください。";
+            ListWindowParts.Report(FormStatus, "読み・誤って認識される言葉を入力してください。", error: true);
             WrongBox.Focus();
             return;
         }
         if (correct.Length == 0)
         {
-            FormStatus.Text = "出したい表記を入力してください。";
+            ListWindowParts.Report(FormStatus, "出したい表記を入力してください。", error: true);
             CorrectBox.Focus();
             return;
         }
@@ -128,8 +152,12 @@ public partial class DictionaryWindow : Window
                 $"「{duplicate.Wrong} → {duplicate.Correct}」が既に登録されています。\n" +
                 "（ひらがな・カタカナの違いは同じ言葉として扱います）\n\n" +
                 $"「{correct}」に置き換えますか？",
-                MessageDialogKind.Warning, "置き換える", "キャンセル");
+                MessageDialogKind.Danger, "置き換える", "キャンセル");
             if (!replace) return;
+        }
+        var before = _rows.ToList();
+        if (duplicate != null)
+        {
             _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない
             _rows.Remove(duplicate);
         }
@@ -149,8 +177,14 @@ public partial class DictionaryWindow : Window
         else
             _rows.Add(entry);
 
-        Persist();
-        ForgetDeleted();
+        bool saved = Persist();
+        ForgetUndo();
+        // 別の項目を上書きした場合は、消えた内容を戻せるようにする
+        if (duplicate != null)
+        {
+            RememberForUndo(before);
+            ListWindowParts.Report(ListStatus, "同じ言葉の登録を上書きしました。");
+        }
         _loadingForm = true;
         Grid.UnselectAll();
         _loadingForm = false;
@@ -158,9 +192,9 @@ public partial class DictionaryWindow : Window
         // 検索で絞り込んでいると、いま登録した項目が一覧に出ず、登録できたのか分からない
         if (!MatchesSearch(entry)) SearchBox.Text = "";
         Grid.ScrollIntoView(entry);
-        FormStatus.Text = updated || duplicate != null
+        Report(FormStatus, saved, updated || duplicate != null
             ? $"「{wrong} → {correct}」に更新しました。"
-            : $"「{wrong} → {correct}」を登録しました。";
+            : $"「{wrong} → {correct}」を登録しました。");
         WrongBox.Focus();
         RefreshTry();
     }
@@ -185,7 +219,7 @@ public partial class DictionaryWindow : Window
         CorrectBox.Text = entry.Correct;
         WholeOnlyCheck.IsChecked = entry.WholeOnly;
         PrimaryButton.Content = "更新";
-        FormStatus.Text = "選んだ項目を書き直せます。新しく登録するときは［入力欄を空にする］を押してください。";
+        ListWindowParts.Report(FormStatus, "選んだ項目を書き直せます。新しく登録するときは［入力欄を空にする］を押してください。");
         _loadingForm = false;
     }
 
@@ -205,11 +239,11 @@ public partial class DictionaryWindow : Window
     private bool ConfirmDiscard() =>
         MessageDialog.Show(this, "登録していない入力があります",
             "入力欄の内容は、まだ登録されていません。登録せずに捨てますか？",
-            MessageDialogKind.Warning, "捨てる", "入力に戻る");
+            MessageDialogKind.Danger, "捨てる", "入力に戻る");
 
     private void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0;
+        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0 && !_dictionary.LoadFailed;
         if (_loadingForm) return;
 
         // 書きかけの内容があるのに別の項目を選んだら、黙って上書きせずに確かめる
@@ -254,6 +288,8 @@ public partial class DictionaryWindow : Window
 
     private void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (ListWindowParts.LeaveGridByTab(e)) return;
+
         if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control)
         {
             e.Handled = true;
@@ -274,11 +310,22 @@ public partial class DictionaryWindow : Window
             SearchBox.Focus();
             SearchBox.SelectAll();
         }
+        else if (e.Key == Key.Escape && SearchBox.IsKeyboardFocused && SearchBox.Text.Length > 0)
+        {
+            // 検索中の Esc は、画面を閉じる前にまず検索を消す
+            e.Handled = true;
+            SearchBox.Text = "";
+        }
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        // 絞り込みで編集中の行が隠れても、入力欄はそのまま保つ
+        _loadingForm = true;
         _view.Refresh();
+        if (_editing != null && _rows.Contains(_editing) && MatchesSearch(_editing)) Grid.SelectedItem = _editing;
+        _loadingForm = false;
+        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0 && !_dictionary.LoadFailed;
         UpdateListState();
     }
 
@@ -296,7 +343,11 @@ public partial class DictionaryWindow : Window
         int shown = _rows.Count(MatchesSearch);
         CountText.Text = shown == total ? $"{total} 件" : $"{shown} / {total} 件";
 
-        if (total == 0)
+        if (_dictionary.LoadFailed)
+        {
+            EmptyText.Visibility = Visibility.Collapsed;
+        }
+        else if (total == 0)
         {
             EmptyText.Text = "まだ登録がありません。上の欄に入力して［追加］を押してください。";
             EmptyText.Visibility = Visibility.Visible;
@@ -316,35 +367,89 @@ public partial class DictionaryWindow : Window
 
     private void Paste_Click(object sender, RoutedEventArgs e) => PasteFromClipboard();
 
-    /// <summary>いま削除した項目（元に戻せるように、元の位置と一緒に覚えておく）。</summary>
-    private List<(int Index, DictionaryEntry Entry)> _deleted = new();
+    /// <summary>直前の削除や上書きをする前の一覧（元に戻すためのもの）。null なら戻すものが無い。</summary>
+    private List<DictionaryEntry>? _undoRows;
 
-    private void ForgetDeleted()
+    private void RememberForUndo(List<DictionaryEntry> before)
     {
-        _deleted = new();
-        UndoDeleteButton.Visibility = Visibility.Collapsed;
+        _undoRows = before;
+        UndoButton.Visibility = Visibility.Visible;
     }
 
-    private void UndoDelete_Click(object sender, RoutedEventArgs e)
+    private void ForgetUndo()
     {
-        if (_deleted.Count == 0) return;
-        foreach (var (index, entry) in _deleted.OrderBy(d => d.Index))
-            _rows.Insert(Math.Min(index, _rows.Count), entry);
-        int count = _deleted.Count;
-        var first = _deleted[0].Entry;
-        ForgetDeleted();
-        Persist();
-        FormStatus.Text = count == 1 ? $"「{first.Wrong} → {first.Correct}」を元に戻しました。" : $"{count} 件を元に戻しました。";
-        Grid.ScrollIntoView(first);
+        _undoRows = null;
+        UndoButton.Visibility = Visibility.Collapsed;
+        ListStatus.Text = "";
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_undoRows == null) return;
+        var before = _undoRows;
+        ForgetUndo();
+        bool saved = ReplaceRows(before);
+        Report(ListStatus, saved, "元に戻しました。");
         RefreshTry();
+    }
+
+    /// <summary>一覧をまるごと入れ替えて保存する。入力欄の書きかけは消さない。</summary>
+    private bool ReplaceRows(IReadOnlyList<DictionaryEntry> rows)
+    {
+        bool dirty = HasUnsavedInput();
+        _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない
+        Grid.UnselectAll();
+        _rows.Clear();
+        foreach (var row in rows) _rows.Add(row);
+        bool saved = Persist();
+        _loadingForm = false;
+        DeleteButton.IsEnabled = false;
+        RebindForm(dirty);
+        return saved;
+    }
+
+    /// <summary>一覧を入れ替えた後、編集中だった項目を入れ替え後の項目に結び直す。</summary>
+    private void RebindForm(bool dirty)
+    {
+        if (_editing == null) return;
+        var key = KanaNormalizer.NormalizeKey(_editing.Wrong);
+        var match = _rows.FirstOrDefault(r => KanaNormalizer.NormalizeKey(r.Wrong) == key);
+        if (dirty)
+        {
+            _editing = match;
+            PrimaryButton.Content = match == null ? "追加" : "更新";
+        }
+        else if (match != null) LoadIntoForm(match);
+        else ClearForm();
+    }
+
+    /// <summary>保存の成否に合わせて、結果を表示する。</summary>
+    private static void Report(TextBlock target, bool saved, string message) =>
+        ListWindowParts.Report(target,
+            saved ? message : "保存できませんでした。いまの変更は、VoiceDock を終了すると失われます。", error: !saved);
+
+    /// <summary>ファイルを読み取れなかったときは、理由と対処を出し続け、変更できないようにする。</summary>
+    private void ShowLoadFailed()
+    {
+        LoadFailedText.Text =
+            "辞書のファイルを読み取れなかったため、ここでは何も変更できません（中身を失わないための措置です）。\n" +
+            "設定の「全般」にある「バックアップから復元…」で戻すか、VoiceDock を終了して次のファイルを直してから起動し直してください。\n" +
+            AppPaths.DictionaryFile;
+        LoadFailedBanner.Visibility = Visibility.Visible;
+        FormPanel.IsEnabled = false;
+        ImportButton.IsEnabled = false;
+        ExportButton.IsEnabled = false;
+        PasteButton.IsEnabled = false;
+        EmptyText.Visibility = Visibility.Collapsed;
     }
 
     private void DeleteSelectedRows()
     {
+        if (_dictionary.LoadFailed) return;
         var targets = Grid.SelectedItems.OfType<DictionaryEntry>().ToList();
         if (targets.Count == 0)
         {
-            FormStatus.Text = "削除する項目を一覧から選んでください。";
+            ListWindowParts.Report(ListStatus, "削除する項目を一覧から選んでください。", error: true);
             return;
         }
 
@@ -354,72 +459,69 @@ public partial class DictionaryWindow : Window
                 MessageDialogKind.Danger, "削除する", "キャンセル"))
             return;
 
-        _deleted = targets.Select(t => (_rows.IndexOf(t), t)).ToList();
+        var before = _rows.ToList();
         // 自分で一覧を書き換える間は、選択の変化を「別の項目を選んだ」と取り違えない
         _loadingForm = true;
         foreach (var t in targets) _rows.Remove(t);
-        Persist();
+        bool saved = Persist();
         _loadingForm = true;
         Grid.UnselectAll();
         _loadingForm = false;
         ClearForm();
-        UndoDeleteButton.Visibility = Visibility.Visible;
-        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0;
-        FormStatus.Text = targets.Count == 1
+        RememberForUndo(before);
+        DeleteButton.IsEnabled = false;
+        Report(ListStatus, saved, targets.Count == 1
             ? $"「{targets[0].Wrong} → {targets[0].Correct}」を削除しました。"
-            : $"{targets.Count} 件を削除しました。";
+            : $"{targets.Count} 件を削除しました。");
         RefreshTry();
     }
 
     /// <summary>
     /// クリップボードのタブ区切りテキスト（Excel のセル範囲コピー形式）を取り込む。
-    /// 同じ読みが既にあれば、表記を上書きする。
+    /// 同じ読みが既にあれば、表記を上書きする。直後は「元に戻す」で戻せる。
     /// </summary>
     private void PasteFromClipboard()
     {
+        if (_dictionary.LoadFailed) return;
         if (!Clipboard.ContainsText())
         {
-            FormStatus.Text = "クリップボードに文字がありません。Excel で、読みと表記の 2 列をコピーしてから押してください。";
+            ListWindowParts.Report(ListStatus, "クリップボードに文字がありません。Excel で、読みと表記の 2 列をコピーしてから押してください。", error: true);
             return;
         }
-        int added = 0, updated = 0;
-        _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない
-
-        foreach (var lineRaw in Clipboard.GetText().Split('\n'))
+        var table = DictionaryService.ParsePaste(Clipboard.GetText());
+        if (table.Entries.Count == 0)
         {
-            var cells = lineRaw.TrimEnd('\r').Split('\t');
-            var wrong = cells.ElementAtOrDefault(0)?.Trim() ?? "";
-            var correct = cells.ElementAtOrDefault(1)?.Trim() ?? "";
-            bool wholeOnly = DictionaryService.ParseWholeOnly(cells.ElementAtOrDefault(2));
-            if (wrong.Length == 0 || correct.Length == 0) continue;
+            ListWindowParts.Report(ListStatus, "貼り付けられる内容がありませんでした（Excel で、読みと表記の 2 列をコピーしてください）。", error: true);
+            return;
+        }
 
-            var entry = new DictionaryEntry { Wrong = wrong, Correct = correct, WholeOnly = wholeOnly };
-            var key = KanaNormalizer.NormalizeKey(wrong);
-            var existing = _rows.FirstOrDefault(r => KanaNormalizer.NormalizeKey(r.Wrong) == key);
-            if (existing != null)
+        var before = _rows.ToList();
+        var after = _rows.ToList();
+        int added = 0, updated = 0;
+        foreach (var entry in table.Entries)
+        {
+            var key = KanaNormalizer.NormalizeKey(entry.Wrong);
+            int index = after.FindIndex(r => KanaNormalizer.NormalizeKey(r.Wrong) == key);
+            if (index >= 0)
             {
-                entry.UseCount = existing.UseCount;
-                entry.LastUsed = existing.LastUsed;
-                _rows[_rows.IndexOf(existing)] = entry;
+                entry.UseCount = after[index].UseCount;
+                entry.LastUsed = after[index].LastUsed;
+                after[index] = entry;
                 updated++;
             }
             else
             {
-                _rows.Add(entry);
+                after.Add(entry);
                 added++;
             }
         }
 
-        _loadingForm = false;
-        if (added + updated == 0)
-        {
-            FormStatus.Text = "貼り付けられる内容がありませんでした（Excel で、読みと表記の 2 列をコピーしてください）。";
-            return;
-        }
-        Persist();
-        ForgetDeleted();
-        ClearForm();
-        FormStatus.Text = updated > 0 ? $"{added} 件を追加、{updated} 件を更新しました。" : $"{added} 件を追加しました。";
+        ForgetUndo();
+        bool saved = ReplaceRows(after);
+        RememberForUndo(before);
+        var message = $"貼り付けました（追加 {added} 件、上書き {updated} 件）。";
+        if (table.Skipped > 0) message += $"2 列そろっていない {table.Skipped} 行は飛ばしました。";
+        Report(ListStatus, saved, message);
         RefreshTry();
     }
 
@@ -454,29 +556,35 @@ public partial class DictionaryWindow : Window
         };
         if (dialog.ShowDialog(this) != true) return;
 
-        // 既存の内容をすべて置き換えるため、取り消しがきかない。実行前に確認する
-        if (_rows.Count > 0 &&
-            !MessageDialog.Show(this, "CSV から読み込む",
-                $"いま登録されている {_rows.Count} 件をすべて消して、選んだファイルの内容に置き換えます。\n" +
-                "この操作は取り消せません。",
-                MessageDialogKind.Danger, "置き換える", "キャンセル"))
-            return;
-
         try
         {
-            int count = _dictionary.ImportCsv(dialog.FileName);
-            _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない（ClearForm で戻る）
-            _rows.Clear();
-            foreach (var entry in _dictionary.Entries) _rows.Add(entry);
-            ForgetDeleted();
-            ClearForm();
-            ToastWindow.Show($"辞書を CSV から読み込みました（{count} 件）。");
+            // 先に中身を調べ、読み込めないファイルでは何も変えない
+            var table = _dictionary.ReadCsv(dialog.FileName);
+            var skipped = table.Skipped > 0 ? $"読みか表記が無い {table.Skipped} 行は飛ばします。" : "";
+            if (_rows.Count > 0 &&
+                !MessageDialog.Show(this, "CSV から読み込む",
+                    $"いま登録されている {_rows.Count} 件をすべて消して、ファイルの {table.Entries.Count} 件に置き換えます。{skipped}\n" +
+                    "置き換えた直後は「元に戻す」で戻せます（この画面を閉じるまで）。",
+                    MessageDialogKind.Danger, "置き換える", "キャンセル"))
+                return;
+
+            var before = _rows.ToList();
+            ForgetUndo();
+            bool saved = ReplaceRows(table.Entries);
+            RememberForUndo(before);
+            _log.Info($"辞書を CSV からインポートしました: {dialog.FileName} ({table.Entries.Count} 件)");
+            Report(ListStatus, saved, $"CSV から {table.Entries.Count} 件を読み込みました。{skipped.Replace("飛ばします", "飛ばしました")}");
             RefreshTry();
+        }
+        catch (InvalidDataException ex)
+        {
+            _log.Warn($"辞書の CSV を読み込めませんでした: {ex.Message}");
+            ListWindowParts.Report(ListStatus, $"読み込めませんでした。{ex.Message}", error: true);
         }
         catch (Exception ex)
         {
             _log.Error($"辞書の読み込みに失敗しました: {ex}");
-            ToastWindow.Show($"読み込めませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+            ListWindowParts.Report(ListStatus, $"読み込めませんでした。{UserMessage.Describe(ex)}", error: true);
         }
     }
 
@@ -496,11 +604,12 @@ public partial class DictionaryWindow : Window
         TryResult.Text = output == input
             ? $"→ {output}（置き換えなし）"
             : $"→ {output}";
+        ListWindowParts.Announce(TryResult);
     }
 
     // ───────────── 保存・終了 ─────────────
 
-    private void Persist() => _dictionary.Replace(_rows);
+    private bool Persist() => _dictionary.Replace(_rows);
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
@@ -508,7 +617,7 @@ public partial class DictionaryWindow : Window
         if (!HasUnsavedInput() || WindowBehavior.ForceClosing) return;
         if (!MessageDialog.Show(this, "登録していない入力があります",
                 "入力欄の内容は、まだ登録されていません。登録せずに閉じますか？",
-                MessageDialogKind.Warning, "登録せずに閉じる", "入力に戻る"))
+                MessageDialogKind.Danger, "登録せずに閉じる", "入力に戻る"))
             e.Cancel = true;
     }
 }

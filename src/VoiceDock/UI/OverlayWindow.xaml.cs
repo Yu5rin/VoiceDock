@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -15,9 +16,18 @@ namespace VoiceDock.UI;
 /// </summary>
 public partial class OverlayWindow : Window
 {
+    // 36 本が波形の枠（132px）に収まる太さと間隔にする
     private const int BarCount = 36;
-    private const double BarWidth = 3;
-    private const double BarGap = 3;
+    private const double BarWidth = 2;
+    private const double BarGap = 1.7;
+    private const double BaseWidth = 480;
+    private const double BaseHeight = 52;
+
+    /// <summary>マイクが開いた知らせが来なくても、この時間で「話してください」に切り替える。</summary>
+    private static readonly TimeSpan PreparingLimit = TimeSpan.FromSeconds(3);
+
+    /// <summary>停止のあと、最後の確定テキストを待って「入力中…」を残す時間。</summary>
+    private static readonly TimeSpan FinishingLimit = TimeSpan.FromSeconds(3);
 
     /// <summary>表示する位置（設定で選ぶ）。Hidden のときは表示しない。</summary>
     public Models.OverlayPosition Position { get; set; } = Models.OverlayPosition.BottomCenter;
@@ -25,8 +35,19 @@ public partial class OverlayWindow : Window
     private readonly Rectangle[] _bars = new Rectangle[BarCount];
     private readonly double[] _levels = new double[BarCount];
     private readonly DispatcherTimer _renderTimer;
+
+    /// <summary>お知らせや「入力中…」を一定の時間で片付けるタイマー。</summary>
+    private readonly DispatcherTimer _holdTimer;
+
     private volatile float _currentLevel;
+    private volatile bool _levelReceived;
     private bool _visible;
+    private bool _listening;
+    private bool _preparing;
+    private bool _hasPartial;
+    private bool _finishing;
+    private bool _noticing;
+    private long _shownAtTick;
 
     public OverlayWindow()
     {
@@ -38,8 +59,8 @@ public partial class OverlayWindow : Window
             {
                 Width = BarWidth,
                 Height = 3,
-                RadiusX = 1.5,
-                RadiusY = 1.5,
+                RadiusX = 1,
+                RadiusY = 1,
                 Fill = (Brush)FindResource("RecordBrush"),
             };
             _bars[i] = bar;
@@ -52,46 +73,130 @@ public partial class OverlayWindow : Window
         };
         _renderTimer.Tick += (_, _) => RenderWave();
 
+        _holdTimer = new DispatcherTimer();
+        _holdTimer.Tick += (_, _) =>
+        {
+            _holdTimer.Stop();
+            if (!_listening)
+            {
+                HideOverlay();
+                return;
+            }
+            // 音声入力中のお知らせは、片付けて元の表示に戻る
+            SetNoticeLayout(false);
+            SetStatus("");
+        };
+
         SourceInitialized += (_, _) => ApplyClickThroughStyles();
     }
 
     /// <summary>録音レベル (RMS 0..1) を反映する。どのスレッドから呼んでもよい。</summary>
-    public void UpdateLevel(float rms) => _currentLevel = rms;
+    public void UpdateLevel(float rms)
+    {
+        _currentLevel = rms;
+        _levelReceived = true;   // 音量が届くのは、マイクが開いてから
+    }
 
     /// <summary>認識中（暫定）テキストを表示する。どのスレッドから呼んでもよい。</summary>
     public void SetPartialText(string text)
     {
-        // 幅が限られているため、長い発話は直近の部分だけを残す。
-        // 単に切れていると気づけないので、省略されたことが分かるようにする。
-        const int maxChars = 34;
-        var shown = text.Length > maxChars ? "…" + text[^maxChars..] : text;
-        Dispatcher.BeginInvoke(() => PartialTextBlock.Text = shown);
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_listening || text.Length == 0) return;
+            if (_noticing)
+            {
+                _holdTimer.Stop();
+                SetNoticeLayout(false);
+            }
+            _preparing = false;
+            _hasPartial = true;
+            PartialTextBlock.Foreground = (Brush)FindResource("FgBrush");
+            PartialTextBlock.Text = FitTail(text.Replace("\r", "").Replace('\n', ' '));
+        });
     }
 
-    /// <summary>認識中テキストの表示をクリアする。</summary>
+    /// <summary>文字が確定したので、認識途中の表示を消す。どのスレッドから呼んでもよい。</summary>
     public void ClearPartialText()
     {
-        Dispatcher.BeginInvoke(() => PartialTextBlock.Text = "");
+        // UI スレッドではすぐに消す（後回しにすると、直後に出すお知らせまで消してしまう）
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(ClearPartialText));
+            return;
+        }
+        _hasPartial = false;
+        if (_noticing) return;
+        if (_finishing) HideOverlay();
+        else if (!_preparing) PartialTextBlock.Text = "";
     }
 
+    /// <summary>音声入力中の表示を出す。</summary>
     public void ShowOverlay()
     {
-        if (_visible || Position == Models.OverlayPosition.Hidden) return;
-        _visible = true;
-
-        PositionToCursorMonitor();
-        Show();
+        if (_listening || Position == Models.OverlayPosition.Hidden) return;
+        _holdTimer.Stop();
+        _listening = true;
+        _finishing = false;
+        _hasPartial = false;
+        _preparing = true;
+        _levelReceived = false;
+        _shownAtTick = Environment.TickCount64;
+        _currentLevel = 0;
+        Array.Clear(_levels);
+        SetNoticeLayout(false);
+        SetMic(listening: true);
+        SetStatus("準備中…");
+        Appear();
         _renderTimer.Start();
+    }
 
-        BeginAnimation(OpacityProperty,
-            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = new QuadraticEase() });
+    /// <summary>準備中の言葉を、次の操作の案内に差し替える。</summary>
+    public void ShowHint(string text)
+    {
+        if (!_listening || _hasPartial) return;
+        _preparing = false;
+        SetStatus(text);
+    }
+
+    /// <summary>音声入力を止めたときの片付け。確定していない文字があれば「入力中…」を短く残す。</summary>
+    public void FinishListening()
+    {
+        if (!_listening || !_hasPartial)
+        {
+            HideOverlay();
+            return;
+        }
+        _listening = false;
+        _finishing = true;
+        _renderTimer.Stop();
+        SetMic(listening: false);
+        WaveCanvas.Visibility = Visibility.Hidden;
+        SetStatus("入力中…");
+        Hold(FinishingLimit);
+    }
+
+    /// <summary>短いお知らせを出す。音声入力中でなければ、時間が来たら消える。UI スレッドで呼ぶこと。</summary>
+    public void ShowNotice(string text, TimeSpan duration)
+    {
+        if (Position == Models.OverlayPosition.Hidden) return;
+        _finishing = false;
+        _preparing = false;
+        SetMic(_listening);
+        SetNoticeLayout(true);
+        SetStatus(text, strong: true);
+        if (!_visible) Appear();
+        Hold(duration);
     }
 
     public void HideOverlay()
     {
+        _listening = false;
+        _finishing = false;
+        _holdTimer.Stop();
+        _renderTimer.Stop();
+        ToastWindow.SetOverlayBounds(null);
         if (!_visible) return;
         _visible = false;
-        _renderTimer.Stop();
 
         var fadeOut = new DoubleAnimation(Opacity, 0, TimeSpan.FromMilliseconds(200))
         {
@@ -110,8 +215,91 @@ public partial class OverlayWindow : Window
         BeginAnimation(OpacityProperty, fadeOut);
     }
 
+    private void Appear()
+    {
+        ApplyTextScale();
+        bool wasVisible = _visible;
+        _visible = true;
+        PositionToCursorMonitor();
+        Show();
+        if (wasVisible) return;
+        BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = new QuadraticEase() });
+    }
+
+    private void Hold(TimeSpan duration)
+    {
+        _holdTimer.Stop();
+        _holdTimer.Interval = duration;
+        _holdTimer.Start();
+    }
+
+    /// <summary>Windows の「テキストのサイズ」に合わせて、中身と大きさを広げる。</summary>
+    private void ApplyTextScale()
+    {
+        double scale = WindowBehavior.TextScale();
+        if (Content is FrameworkElement content) content.LayoutTransform = new ScaleTransform(scale, scale);
+        Width = BaseWidth * scale;
+        Height = BaseHeight * scale;
+    }
+
+    /// <summary>赤は録音中だけに使う。止まっている間は灰色にする。</summary>
+    private void SetMic(bool listening)
+    {
+        var brush = (Brush)FindResource(listening ? "RecordBrush" : "SubFgBrush");
+        MicBody.Fill = brush;
+        MicStand.Stroke = brush;
+    }
+
+    /// <summary>お知らせのときは波形を隠し、言葉を広く使う。</summary>
+    private void SetNoticeLayout(bool notice)
+    {
+        _noticing = notice;
+        WaveCanvas.Visibility = notice ? Visibility.Hidden : Visibility.Visible;
+        System.Windows.Controls.Grid.SetColumn(TextHost, notice ? 1 : 2);
+        System.Windows.Controls.Grid.SetColumnSpan(TextHost, notice ? 2 : 1);
+        TextHost.Margin = new Thickness(notice ? 0 : 14, 0, 0, 0);
+    }
+
+    private void SetStatus(string text, bool strong = false)
+    {
+        PartialTextBlock.Foreground = (Brush)FindResource(strong ? "FgBrush" : "SubFgBrush");
+        PartialTextBlock.Text = text;
+    }
+
+    /// <summary>枠に収まらない長い発話は、実際の幅を測って末尾（直近の部分）を残す。</summary>
+    private string FitTail(string text)
+    {
+        double available = TextHost.ActualWidth > 0 ? TextHost.ActualWidth : 262;
+        if (Measure(text) <= available) return text;
+
+        // 絵文字や結合文字の途中で切らないよう、文字の区切りで探す
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        int low = 1, high = starts.Length - 1, best = high;
+        while (low <= high)
+        {
+            int mid = (low + high) / 2;
+            if (Measure("…" + text[starts[mid]..]) <= available) { best = mid; high = mid - 1; }
+            else low = mid + 1;
+        }
+        return "…" + text[starts[best]..];
+    }
+
+    private double Measure(string text) =>
+        new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+            new Typeface(PartialTextBlock.FontFamily, PartialTextBlock.FontStyle,
+                PartialTextBlock.FontWeight, PartialTextBlock.FontStretch),
+            PartialTextBlock.FontSize, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip)
+            .WidthIncludingTrailingWhitespace;
+
     private void RenderWave()
     {
+        if (_preparing && (_levelReceived || Environment.TickCount64 - _shownAtTick > PreparingLimit.TotalMilliseconds))
+        {
+            _preparing = false;
+            SetStatus("話してください");
+        }
+
         // 最新レベルを右端に積み、左へ流す
         Array.Copy(_levels, 1, _levels, 0, BarCount - 1);
         // RMS は小さい値になりがちなので視認しやすい値へ増幅
@@ -143,9 +331,9 @@ public partial class OverlayWindow : Window
 
         // モニターごとの DPI で WPF 単位 → ピクセルに換算する
         double scale = GetScaleForPoint(anchor.X, anchor.Y);
-        int widthPx = (int)Math.Round(Width * scale);
-        int heightPx = (int)Math.Round(Height * scale);
         int margin = (int)Math.Round(24 * scale);
+        int widthPx = Math.Min((int)Math.Round(Width * scale), area.Width - margin * 2);
+        int heightPx = (int)Math.Round(Height * scale);
         int x = Position == Models.OverlayPosition.BottomRight
             ? area.Right - widthPx - margin
             : area.Left + (area.Width - widthPx) / 2;
@@ -155,6 +343,9 @@ public partial class OverlayWindow : Window
 
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
         SetWindowPos(hwnd, IntPtr.Zero, x, y, widthPx, heightPx, SWP_NOZORDER | SWP_NOACTIVATE);
+        ToastWindow.SetOverlayBounds(Position == Models.OverlayPosition.BottomRight
+            ? new System.Drawing.Rectangle(x, y, widthPx, heightPx)
+            : null);
     }
 
     /// <summary>前面ウィンドウのあるモニターを返す。取得できない場合はカーソル位置で代用する。</summary>

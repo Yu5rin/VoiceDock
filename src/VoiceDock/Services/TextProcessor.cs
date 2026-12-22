@@ -275,6 +275,20 @@ public sealed class TextProcessor
     private static readonly Regex JapaneseGapSpace =
         new(@"(?<=[^\x00-\x7F])[ 　]+(?=[^\x00-\x7F])", RegexOptions.Compiled);
 
+    /// <summary>
+    /// 話した言葉が、いまの設定では音声コマンドとして使われるか。
+    /// コマンドは定型文より先に判定するため、同じ言葉の定型文は働かない。
+    /// </summary>
+    public static bool IsCommandWord(string phrase, AppSettings s)
+    {
+        bool english = RecognitionLanguages.UsesWordSpacing(s.RecognitionLanguage);
+        var key = KanaNormalizer.NormalizeKey(phrase.Trim().TrimEnd('。', '、', '.', ',', '！', '!', '？', '?'));
+        return (s.UndoEnabled && (english ? EnglishUndoLookup : UndoLookup).Contains(key))
+            || (s.VoiceCommandsEnabled && ((english ? EnglishStopLookup : StopLookup).Contains(key)
+                                           || (english ? EnglishCommandLookup : CommandLookup).ContainsKey(key)))
+            || (s.KeyCommandsEnabled && (english ? EnglishKeyCommandLookup : KeyCommandLookup).ContainsKey(key));
+    }
+
     public TextProcessor(SettingsService settings, DictionaryService dictionary, SnippetService snippets)
     {
         _settings = settings;

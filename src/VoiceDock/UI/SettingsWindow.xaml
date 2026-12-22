@@ -7,7 +7,7 @@
         WindowStartupLocation="CenterScreen">
     <!-- 使う場面ごとにタブで分ける。値の変更は即時反映（保存ボタンなし）。
          説明は 1 行にとどめ、続きは「詳しく」に畳む。実際に使える状態かどうかも、項目の下に出す -->
-    <Grid Margin="24,20,24,16">
+    <Grid Margin="24,16,24,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -15,16 +15,19 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <StackPanel Grid.Row="0" Margin="0,0,0,14">
+        <!-- 本文を広く使えるように、題名と説明は 1 行にまとめる（幅が足りないときは折り返す） -->
+        <WrapPanel Grid.Row="0" Margin="0,0,0,10">
             <TextBlock Text="設定" Style="{StaticResource PageTitle}" AutomationProperties.HeadingLevel="Level1"/>
-            <TextBlock Text="変えた内容は、その場で反映・保存されます" Style="{StaticResource SubText}" Margin="0,4,0,0"/>
-        </StackPanel>
+            <TextBlock Text="変えた内容は、その場で反映・保存されます" Style="{StaticResource SubText}" Margin="12,0,0,2" VerticalAlignment="Bottom"/>
+        </WrapPanel>
 
         <!-- どのタブを開いていても、いま話せる状態かが分かるようにする -->
         <Border Grid.Row="1" Style="{StaticResource FormPanel}" Padding="12,8" Margin="0,0,0,12">
             <DockPanel>
-                <Button x:Name="RestartEngineButton" DockPanel.Dock="Right" Content="認識エンジンを再起動" Margin="12,0,0,0"
+                <Button x:Name="RestartEngineButton" DockPanel.Dock="Right" Content="音声認識を再起動" Margin="12,0,0,0"
                         Visibility="Collapsed" Click="RestartEngine_Click"/>
+                <Button x:Name="StatusJumpButton" DockPanel.Dock="Right" Content="確認する" Margin="12,0,0,0"
+                        Visibility="Collapsed" Click="StatusJump_Click"/>
                 <TextBlock x:Name="ReadyText" TextWrapping="Wrap" VerticalAlignment="Center"
                            AutomationProperties.LiveSetting="Polite"/>
             </DockPanel>
@@ -42,7 +45,7 @@
 
                         <DockPanel>
                             <Button x:Name="HotkeyChangeButton" DockPanel.Dock="Right" Content="変更…" MinWidth="88" Margin="8,0,0,0"
-                                    Click="HotkeyChange_Click" AutomationProperties.Name="音声入力のホットキーを変更"/>
+                                    Click="HotkeyChange_Click"/>
                             <TextBox x:Name="HotkeyBox" IsReadOnly="True" IsTabStop="False" Cursor="Hand"
                                      AutomationProperties.Name="音声入力のホットキー"
                                      PreviewMouseLeftButtonDown="HotkeyBox_PreviewMouseLeftButtonDown"
@@ -148,7 +151,7 @@
                             <TextBlock x:Name="UndoHotkeyLabel" Text="取り消しのホットキー" Style="{StaticResource ItemLabel}"/>
                             <DockPanel>
                             <Button x:Name="UndoHotkeyChangeButton" DockPanel.Dock="Right" Content="変更…" MinWidth="88" Margin="8,0,0,0"
-                                    Click="HotkeyChange_Click" AutomationProperties.Name="取り消しのホットキーを変更"/>
+                                    Click="HotkeyChange_Click"/>
                             <TextBox x:Name="UndoHotkeyBox" IsReadOnly="True" IsTabStop="False" Cursor="Hand"
                                      AutomationProperties.Name="取り消しのホットキー"
                                      PreviewMouseLeftButtonDown="HotkeyBox_PreviewMouseLeftButtonDown"
@@ -178,6 +181,8 @@
 
                         <CheckBox x:Name="KeepPunctuationCheck" Content="認識した文章の途中の「、」「。」を残す"
                                   Checked="Option_Changed" Unchecked="Option_Changed"/>
+
+                        <TextBlock x:Name="KeepPunctuationNote" Text="日本語で認識しているときだけ選べます" Style="{StaticResource SubText}" Margin="27,4,0,0" Visibility="Collapsed"/>
 
                         <CheckBox x:Name="AutoPeriodCheck" Content="話の区切りごとに、文末へ「。」を付ける" Margin="0,12,0,0"
                                   Checked="Option_Changed" Unchecked="Option_Changed"/>
@@ -226,12 +231,13 @@
 
                         <TextBlock Text="辞書は誤認識を直し、定型文は短い読みから長い文章を入れます" Style="{StaticResource SubText}" Margin="0,-4,0,12"/>
 
-                        <CheckBox x:Name="SnippetsCheck" Content="定型文を使う" Margin="0,0,0,0"
-                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
+                        <Button Content="辞書…" MinWidth="96" HorizontalAlignment="Left" Click="OpenDictionaryButton_Click"/>
 
+                        <!-- 「定型文を使う」は定型文だけに効くため、定型文のボタンと横に並べる -->
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                            <Button Content="辞書…" MinWidth="96" Click="OpenDictionaryButton_Click"/>
-                            <Button Content="定型文…" MinWidth="96" Margin="8,0,0,0" Click="OpenSnippets_Click"/>
+                            <Button Content="定型文…" MinWidth="96" Click="OpenSnippets_Click"/>
+                            <CheckBox x:Name="SnippetsCheck" Content="定型文を使う" Margin="14,0,0,0" VerticalAlignment="Center"
+                                      Checked="Option_Changed" Unchecked="Option_Changed"/>
                         </StackPanel>
 
                         <Border Style="{StaticResource Divider}"/>
@@ -249,7 +255,7 @@
                         </Border>
                         </Expander>
 
-                        <CheckBox x:Name="KeyCommandsCheck" Content="キー操作のコマンドを使う" Margin="0,16,0,0"
+                        <CheckBox x:Name="KeyCommandsCheck" Content="キー操作の言葉（「送信」で Enter など）を使う" Margin="0,16,0,0"
                                   Checked="Option_Changed" Unchecked="Option_Changed"/>
 
                         <Expander x:Name="KeyCommandExpander" Header="キー操作の言葉を見る" Margin="27,4,0,0">
@@ -266,11 +272,11 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,18,14,8" Focusable="False">
                     <StackPanel>
 
-                        <TextBlock Text="認識エンジン" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="音声認識（Edge / Chrome）" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
 
                         <TextBlock Text="使うブラウザ" Style="{StaticResource ItemLabel}" Margin="0,0,0,6"/>
 
-                        <ComboBox x:Name="BrowserCombo" AutomationProperties.Name="認識エンジンが使うブラウザ"/>
+                        <ComboBox x:Name="BrowserCombo" AutomationProperties.Name="音声認識に使うブラウザ"/>
 
                         <TextBlock x:Name="BrowserStatus" Text="" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
@@ -366,10 +372,7 @@
 
                         <TextBlock Text="設定を戻す" Style="{StaticResource ItemLabel}" Margin="0,18,0,6"/>
 
-                        <WrapPanel>
-                            <Button x:Name="RevertButton" Content="開いたときの状態に戻す" Margin="0,0,8,4" IsEnabled="False" Click="Revert_Click"/>
-                            <Button Content="初期状態に戻す…" Margin="0,0,8,4" Click="Reset_Click" Style="{StaticResource DangerButton}"/>
-                        </WrapPanel>
+                        <Button Content="初期状態に戻す…" HorizontalAlignment="Left" Margin="0,0,0,4" Click="Reset_Click" Style="{StaticResource DangerButton}"/>
 
                         <TextBlock Text="辞書と定型文は消えません" Style="{StaticResource SubText}" Margin="0,4,0,0"/>
 
@@ -381,6 +384,9 @@
 
         <DockPanel Grid.Row="3" Margin="0,14,0,0" LastChildFill="False">
             <Button DockPanel.Dock="Right" Content="閉じる" MinWidth="88" IsCancel="True" Click="Close_Click"/>
+            <!-- どのタブで変えても戻せるように下の帯に置き、変更があるときだけ出す -->
+            <Button x:Name="RevertButton" DockPanel.Dock="Right" Content="開いたときの状態に戻す" Margin="0,0,8,0"
+                    Visibility="Collapsed" Click="Revert_Click"/>
             <Button Content="使い方" Style="{StaticResource LinkButton}" VerticalAlignment="Center" Click="Help_Click"/>
             <Button Content="動作チェック…" Style="{StaticResource LinkButton}" Margin="12,0,0,0" VerticalAlignment="Center" Click="Diagnostics_Click"/>
             <TextBlock x:Name="VersionText" Style="{StaticResource SubText}" Margin="16,0,0,0" VerticalAlignment="Center"/>

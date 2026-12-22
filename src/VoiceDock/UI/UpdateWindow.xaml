@@ -16,32 +16,54 @@
 
         <TextBlock Grid.Row="0" x:Name="TitleText" Text="新しい版があります"
                    Style="{StaticResource PageTitle}"/>
-        <TextBlock Grid.Row="1" x:Name="VersionText" Style="{StaticResource SubText}" Margin="0,6,0,14"/>
+        <StackPanel Grid.Row="1" Margin="0,6,0,14">
+            <TextBlock x:Name="VersionText" Style="{StaticResource SubText}"/>
+            <TextBlock x:Name="AutoNoteText" Style="{StaticResource SubText}" Visibility="Collapsed"
+                       Text="このままでも、使っていないときに自動で入れ替えます"/>
+        </StackPanel>
 
         <!-- リリースノート -->
         <!-- 変更点。文字を選んでコピーできるよう、読み取り専用の入力欄で表示する -->
-        <Border Grid.Row="2" Background="{StaticResource PanelBrush}"
-                BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="6">
-            <TextBox x:Name="NotesText" IsReadOnly="True" IsTabStop="False" TextWrapping="Wrap"
+        <!-- キーボードで移ったことが分かるよう、枠の色を変える -->
+        <Border Grid.Row="2" Background="{StaticResource PanelBrush}" BorderThickness="2" CornerRadius="6">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}"/>
+                    <Style.Triggers>
+                        <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                            <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <TextBox x:Name="NotesText" IsReadOnly="True" TextWrapping="Wrap"
                      VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
                      Padding="12,10" AutomationProperties.Name="変更点"/>
         </Border>
 
         <!-- 進捗 -->
         <StackPanel Grid.Row="3" Margin="0,12,0,0">
-            <TextBlock x:Name="StatusText" Style="{StaticResource SubText}" Visibility="Collapsed"/>
-            <ProgressBar x:Name="Progress" Margin="0,6,0,0" Visibility="Collapsed"/>
+            <TextBlock x:Name="StatusText" Style="{StaticResource SubText}" Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <ProgressBar x:Name="Progress" Margin="0,6,0,0" Visibility="Collapsed"
+                         AutomationProperties.Name="ダウンロードの進み具合"/>
         </StackPanel>
 
-        <!-- 幅を狭めるとボタンが押し出されて隠れてしまうため、折り返して並べる -->
-        <WrapPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button x:Name="SkipButton" Content="この版は入れない" Margin="8,4,0,0" Click="Skip_Click"
-                    ToolTip="この版のお知らせを、今後は出さないようにします。次の版が出たら、またお知らせします"/>
-            <Button x:Name="ReleasePageButton" Content="配布ページを開く" Margin="8,4,0,0" Click="ReleasePage_Click"
-                    ToolTip="GitHub の配布ページをブラウザで開きます"/>
-            <Button x:Name="UpdateButton" Content="今すぐ更新" Margin="8,4,0,0" Click="Update_Click"
-                    Style="{StaticResource PrimaryButton}" IsDefault="True"/>
-            <Button x:Name="CloseButton" Content="あとで" MinWidth="88" Margin="8,4,0,0" Click="Close_Click" IsCancel="True"/>
-        </WrapPanel>
+        <!-- 版を見送る操作は左に離す。幅を狭めたときに隠れないよう、右側は折り返して並べる -->
+        <Grid Grid.Row="4" Margin="0,16,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="SkipButton" Content="この版は入れない" Margin="0,4,0,0" VerticalAlignment="Top" Click="Skip_Click"
+                    ToolTip="この版には入れ替えず、お知らせも出しません。次の版が出たら、またお知らせします"/>
+            <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                <Button x:Name="ReleasePageButton" Content="配布ページを開く" Margin="8,4,0,0" Click="ReleasePage_Click"
+                        ToolTip="GitHub の配布ページをブラウザで開きます"/>
+                <Button x:Name="UpdateButton" Content="今すぐ更新" Margin="8,4,0,0" Click="Update_Click"
+                        Style="{StaticResource PrimaryButton}" IsDefault="True"/>
+                <Button x:Name="CloseButton" Content="あとで" MinWidth="88" Margin="8,4,0,0" Click="Close_Click" IsCancel="True"/>
+            </WrapPanel>
+        </Grid>
     </Grid>
 </Window>

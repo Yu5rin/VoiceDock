@@ -19,6 +19,12 @@ public sealed record UpdateInfo(
     string ReleaseUrl,
     string ReleaseNotes);
 
+/// <summary>ダウンロードした更新ファイルが、配布元の SHA256 と一致しなかった。</summary>
+public sealed class UpdateVerificationException : InvalidOperationException
+{
+    public UpdateVerificationException(string message) : base(message) { }
+}
+
 /// <summary>
 /// GitHub Releases を用いた更新の確認・ダウンロード・適用。
 ///
@@ -285,12 +291,109 @@ public sealed class UpdateService
     /// <summary>"v0.6.2" のようなタグ名からバージョンを取り出す。</summary>
     private static bool TryParseVersion(string tag, out Version version) => UpdateFeed.TryParseVersion(tag, out version);
 
+    /// <summary>版ごとのダウンロード。裏の用意と更新画面で、同じファイルへ二重に書き込まないよう 1 本にする。</summary>
+    private sealed class SharedDownload : IProgress<double>
+    {
+        public readonly CancellationTokenSource Cts = new();
+        public Task<string> Task = null!;
+        public string? Sha256;
+        public int Waiters;
+        public double Progress;
+        public event Action<double>? Progressed;
+
+        public void Report(double value)
+        {
+            Progress = value;
+            Progressed?.Invoke(value);
+        }
+
+        /// <summary>ダウンロードが済み、ファイルが残っているか。</summary>
+        public bool IsReady => Task.IsCompletedSuccessfully && File.Exists(Task.Result);
+    }
+
+    private readonly Dictionary<string, SharedDownload> _downloads = new();
+
+    /// <summary>この版をダウンロードしている最中か。</summary>
+    public bool IsDownloading(UpdateInfo info)
+    {
+        lock (_downloads)
+            return _downloads.TryGetValue(info.TagName, out var d) && !d.Task.IsCompleted && !d.Cts.IsCancellationRequested;
+    }
+
+    /// <summary>この版のダウンロードが済んでいて、すぐ入れ替えられるか。</summary>
+    public bool IsDownloaded(UpdateInfo info)
+    {
+        lock (_downloads)
+            return _downloads.TryGetValue(info.TagName, out var d) && d.IsReady;
+    }
+
+    /// <summary>この版のダウンロードを止め、用意したファイルも消す（「この版は入れない」を選んだとき）。</summary>
+    public void CancelDownload(UpdateInfo info)
+    {
+        SharedDownload? d;
+        lock (_downloads)
+        {
+            if (!_downloads.Remove(info.TagName, out d)) return;
+        }
+        d.Cts.Cancel();
+        if (d.Task.IsCompletedSuccessfully) TryDelete(d.Task.Result);
+    }
+
     /// <summary>
     /// 更新ファイルを一時フォルダへダウンロードし、SHA256 を検証する。
     /// 検証に失敗した場合は例外を投げる（そのファイルは使わない）。
+    /// 同じ版をダウンロード中なら相乗りし、済んでいればそのファイルを返す。
+    /// 取り消しは呼び出し元の待ち受けをやめるだけで、ほかに待っている処理が無いときに通信も止める。
     /// </summary>
     public async Task<string> DownloadAsync(UpdateInfo info, IProgress<double>? progress,
         CancellationToken ct = default)
+    {
+        SharedDownload? d;
+        lock (_downloads)
+        {
+            bool reusable = _downloads.TryGetValue(info.TagName, out d)
+                            && !d.Cts.IsCancellationRequested
+                            && (!d.Task.IsCompleted || d.IsReady)
+                            && (info.Sha256 == null || info.Sha256 == d.Sha256);
+            if (!reusable)
+            {
+                d = new SharedDownload { Sha256 = info.Sha256 };
+                d.Task = DownloadCoreAsync(info, d, d.Cts.Token);
+                _downloads[info.TagName] = d;
+            }
+            d!.Waiters++;
+        }
+
+        Action<double>? report = progress == null ? null : progress.Report;
+        if (report != null)
+        {
+            d.Progressed += report;
+            if (d.Progress > 0) report(d.Progress);
+        }
+        try
+        {
+            return await d.Task.WaitAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            bool last;
+            lock (_downloads) last = d.Waiters == 1;
+            if (last && !d.Task.IsCompleted)
+            {
+                d.Cts.Cancel();
+                // 書きかけのファイルが消えるのを待ってから戻る
+                try { await d.Task; } catch { /* 中止したので無視 */ }
+            }
+            throw;
+        }
+        finally
+        {
+            if (report != null) d.Progressed -= report;
+            lock (_downloads) d.Waiters--;
+        }
+    }
+
+    private async Task<string> DownloadCoreAsync(UpdateInfo info, IProgress<double> progress, CancellationToken ct)
     {
         if (!IsAllowedDownloadUrl(info.DownloadUrl))
             throw new InvalidOperationException("更新ファイルの取得先が許可されていない URL です。");
@@ -317,7 +420,7 @@ public sealed class UpdateService
             {
                 await target.WriteAsync(buffer.AsMemory(0, n), ct);
                 read += n;
-                if (total > 0) progress?.Report((double)read / total);
+                if (total > 0) progress.Report((double)read / total);
             }
         }
         catch (Exception ex)
@@ -339,8 +442,7 @@ public sealed class UpdateService
             {
                 _log.Warn($"更新ファイルの SHA256 が一致しませんでした (期待 {expected} / 実際 {actual})");
                 TryDelete(path);
-                throw new InvalidOperationException(
-                    $"ダウンロードしたファイルの検証に失敗しました (SHA256 不一致)");
+                throw new UpdateVerificationException("ダウンロードしたファイルの検証に失敗しました (SHA256 不一致)");
             }
             _log.Info("更新ファイルの SHA256 検証に成功しました");
         }

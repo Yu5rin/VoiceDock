@@ -5,9 +5,11 @@
         Width="760" Height="540" MinWidth="520" MinHeight="340"
         Style="{StaticResource WindowStyle}"
         WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="Window_PreviewKeyDown"
         Closed="Window_Closed">
     <Grid Margin="24,20,24,18">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -15,37 +17,51 @@
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Text="ログ" Style="{StaticResource PageTitle}"/>
-        <Grid Grid.Row="1" Margin="0,8,0,12">
+        <TextBlock Grid.Row="1" x:Name="DescriptionText" Style="{StaticResource SubText}" Margin="0,4,0,8"/>
+        <Grid Grid.Row="2" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Style="{StaticResource SubText}" VerticalAlignment="Center"
-                       Text="動作の記録です（ファイルには 30 日分を残します）。うまく動かないときの手がかりになります。"/>
+            <TextBox Grid.Column="0" x:Name="SearchBox" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="文字で絞り込む"
+                     TextChanged="SearchBox_TextChanged" PreviewKeyDown="SearchBox_PreviewKeyDown"/>
+            <TextBlock Grid.Column="0" x:Name="SearchHint" Style="{StaticResource SubText}" Margin="10,0,0,0"
+                       VerticalAlignment="Center" IsHitTestVisible="False" Text="文字で絞り込む（Ctrl+F）"/>
             <ComboBox Grid.Column="1" x:Name="FilterCombo" Width="170" Margin="12,0,0,0"
                       AutomationProperties.Name="表示する種類"
                       SelectionChanged="FilterCombo_SelectionChanged"/>
         </Grid>
 
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="3">
             <ListBox x:Name="LogList"
                      FontFamily="Consolas, Yu Gothic UI"
                      SelectionMode="Extended"
-                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.ScrollChanged="LogList_ScrollChanged"
+                     SelectionChanged="LogList_SelectionChanged"
+                     PreviewKeyDown="LogList_PreviewKeyDown"
+                     VirtualizingPanel.ScrollUnit="Pixel"
                      VirtualizingPanel.IsVirtualizing="True"/>
             <!-- 0 件のときに何も出ないと不安になるため、状態を明示する -->
             <TextBlock x:Name="EmptyText" Style="{StaticResource SubText}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        TextAlignment="Center" Visibility="Collapsed"
                        Text="表示できるログがありません。"/>
+            <Button x:Name="LatestButton" Content="最新へ" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                    Margin="0,0,20,8" Visibility="Collapsed" Click="Latest_Click"/>
         </Grid>
 
-        <WrapPanel Grid.Row="3" Margin="0,12,0,0">
-            <Button Content="コピー" Margin="0,0,8,4" Click="CopySelected_Click"
-                    ToolTip="選んだ行をコピーします。何も選んでいなければ、表示中のすべての行をコピーします（問い合わせに貼り付けるときに使えます）"/>
-            <Button Content="ログの保存先を開く" Margin="0,0,8,4" Click="OpenFolder_Click"/>
-            <Button Content="ログをすべて消す…" Margin="0,0,8,4" Click="DeleteLogs_Click"
-                    Style="{StaticResource DangerButton}"/>
-        </WrapPanel>
+        <StackPanel Grid.Row="4" Margin="0,12,0,0">
+            <TextBlock x:Name="HelpText" Style="{StaticResource SubText}" Margin="0,0,0,8" Visibility="Collapsed"
+                       Text="エラーが出ているときは、トレイの「トラブル解決」→「動作チェック」で原因を調べられます。"/>
+            <WrapPanel>
+                <Button Content="コピー" Margin="0,0,8,4" Click="CopySelected_Click"
+                        ToolTip="選んだ行をコピーします（Ctrl+C）。何も選んでいなければ表示中の行をすべてコピーしますが、話した内容は除きます（「認識のみ」を表示しているときは含めます）"/>
+                <Button Content="ログの保存先を開く" Margin="0,0,8,4" Click="OpenFolder_Click"/>
+                <Button Content="ログをすべて消す…" Margin="0,0,8,4" Click="DeleteLogs_Click"
+                        Style="{StaticResource DangerButton}"/>
+            </WrapPanel>
+        </StackPanel>
     </Grid>
 </Window>

@@ -81,7 +81,7 @@ public sealed class RecordingController : IDisposable
     private readonly UndoneTracker _undone = new();
 
     /// <summary>認識履歴として保持する最大件数。</summary>
-    private const int MaxHistory = 200;
+    public const int MaxHistory = 200;
 
     /// <summary>
     /// 認識履歴（新しいものが先頭）。メモリにだけ持ち、ファイルには保存しない。
@@ -139,6 +139,27 @@ public sealed class RecordingController : IDisposable
     public IReadOnlyList<string> SeenApps
     {
         get { lock (_sync) return _seenApps.ToList(); }
+    }
+
+    /// <summary>認識エンジンを起動できていないか（App が設定する）。</summary>
+    public Func<bool>? EngineFailed { get; set; }
+
+    /// <summary>認識エンジンを再起動する（App が設定する）。通知のクリックから使う。</summary>
+    public Action? RestartEngine { get; set; }
+
+    /// <summary>
+    /// トレイの状態を決めて反映する。決め方はここ 1 か所にまとめる（接続し直しで録音中やエラーの表示が消えないように）。
+    /// UI スレッドで呼ぶこと。
+    /// </summary>
+    public void RefreshTrayState()
+    {
+        bool connected = _bridge.IsConnected;
+        bool failed = !connected && EngineFailed?.Invoke() == true;
+        _tray.SetState(failed ? TrayState.Error
+            : IsListening ? TrayState.Recording
+            : _inErrorState ? TrayState.Error
+            : !connected ? TrayState.Preparing
+            : TrayState.Idle);
     }
 
     /// <summary>録音状態の変化（トレイメニューの表記更新用）。</summary>
@@ -238,14 +259,28 @@ public sealed class RecordingController : IDisposable
     /// <summary>最後にホットキーで開始・停止を切り替えた時刻。</summary>
     private long _lastToggleTick = -1000;
 
-    /// <summary>トレイメニュー等からの開始/停止。UI スレッドで呼ぶこと。</summary>
-    public void ToggleFromMenu()
+    /// <summary>トレイメニューからの開始/停止。UI スレッドで呼ぶこと。</summary>
+    /// <param name="target">メニューを開く前に使っていたウィンドウ。開始の前に前面へ戻す。</param>
+    public async void ToggleFromMenu(IntPtr target)
     {
         lock (_sync)
         {
-            if (_listening) StopListening("メニュー");
-            else StartListening();
+            if (_listening)
+            {
+                StopListening("メニュー");
+                return;
+            }
         }
+
+        bool returned = TextInjector.TryActivateWindow(target);
+        // 前面が切り替わり、入力欄にフォーカスが戻るのを待つ
+        if (returned) await Task.Delay(250);
+        lock (_sync)
+        {
+            if (_listening) return;
+            StartListening();
+        }
+        if (!returned) _overlay.ShowHint("入力欄をクリックしてください");
     }
 
     /// <summary>
@@ -280,7 +315,13 @@ public sealed class RecordingController : IDisposable
         if (!_bridge.IsConnected)
         {
             _log.Warn("認識ブラウザが未接続のため音声入力を開始できません");
-            ToastWindow.Show("認識エンジンの準備中です。数秒待ってからお試しください。", ToastKind.Warning);
+            // 起動に失敗している場合は、待っても直らないので原因と次の操作を伝える
+            if (EngineFailed?.Invoke() == true)
+                ToastWindow.Show("認識エンジンを起動できていないため、音声入力を開始できません。" +
+                                 "Microsoft Edge か Google Chrome が入っているか確認してください。",
+                    ToastKind.Error, onClick: () => RestartEngine?.Invoke(), actionHint: "クリックすると認識エンジンを再起動します");
+            else
+                ToastWindow.Show("認識エンジンの準備中です。数秒待ってからお試しください。", ToastKind.Warning);
             return;
         }
 
@@ -290,7 +331,7 @@ public sealed class RecordingController : IDisposable
         _imeRestoreTimer.Stop();
         _activeLanguage = _settings.Current.RecognitionLanguage;
         SendStart();
-        _tray.SetState(TrayState.Recording);
+        RefreshTrayState();
         _overlay.ShowOverlay();
         ResetSilenceTimer();
         if (_settings.Current.SoundFeedback) SoundFeedback.PlayStart();
@@ -331,8 +372,8 @@ public sealed class RecordingController : IDisposable
         ScheduleImeRestore();
         _ = _bridge.StopRecognitionAsync();
         StopSilenceTimer();
-        _overlay.HideOverlay();
-        _tray.SetState(TrayState.Idle);
+        _overlay.FinishListening();
+        RefreshTrayState();
         if (_settings.Current.SoundFeedback) SoundFeedback.PlayStop();
         _log.Info($"音声入力を停止しました ({reason})");
         ListeningChanged?.Invoke(false);
@@ -429,6 +470,8 @@ public sealed class RecordingController : IDisposable
             var output = spaced && !isCommand ? WithLeadingSpace(processed.Text, window) : processed.Text;
 
             var app = Inject(output, isCommand);
+            if (!isCommand && _lastInjectFailed)
+                _overlay.ShowNotice("入力できませんでした。認識履歴に残しています", TimeSpan.FromSeconds(4));
             if (spaced && app.Length > 0) RememberSpacing(output, isCommand, window);
 
             // 話した内容は、入力に失敗した場合も含めて履歴に残す。
@@ -491,7 +534,7 @@ public sealed class RecordingController : IDisposable
     /// <summary>
     /// 履歴の文字を、最後に音声入力したウィンドウへもう一度入力する。
     /// 履歴画面のボタンから呼ぶため、その時点では VoiceDock の画面が前面にある。
-    /// 入力先を前面に戻してから送る。入力先が既に無い場合は false。
+    /// 入力先を前面に戻してから送る。入力先が既に無い場合や、入力欄が無くて入らなかった場合は false。
     /// </summary>
     public async Task<bool> ReinjectAsync(string text)
     {
@@ -500,9 +543,18 @@ public sealed class RecordingController : IDisposable
         // 前面が切り替わり、入力欄にフォーカスが戻るのを待つ
         await Task.Delay(250);
         Inject(text, isCommand: false);
+        // 入らなかったときは Inject が入力した文字数を 0 にする
+        if (_lastInjectedLength == 0)
+        {
+            _log.Info("履歴の文字をもう一度入力できませんでした");
+            return false;
+        }
         _log.Info("履歴の文字をもう一度入力しました");
         return true;
     }
+
+    /// <summary>直前の入力が、入力欄が無いなどで入らなかったか。</summary>
+    private bool _lastInjectFailed;
 
     /// <summary>
     /// テキストを前面アプリへ入力する。入力方式はアプリ別設定があればそれを優先する。
@@ -527,6 +579,7 @@ public sealed class RecordingController : IDisposable
             ? TextInjector.SendViaClipboard(text)
             : TextInjector.SendText(text, ResolveNewlineMode(app));
 
+        _lastInjectFailed = !ok;
         if (!ok)
         {
             _log.Info("テキスト入力欄が見つからないため流し込みをスキップしました");
@@ -728,6 +781,7 @@ public sealed class RecordingController : IDisposable
                     break;
                 case "language-not-supported":
                     _log.Error("選んだ認識言語に、認識エンジンが対応していません");
+                    SetErrorState();
                     if (ShouldNotify(detail))
                         ToastWindow.Show("選んだ認識言語に対応していません。設定で認識言語を変えてください。", ToastKind.Error);
                     StopAfterFatalError("言語に対応していない");
@@ -739,7 +793,9 @@ public sealed class RecordingController : IDisposable
                     _log.Error("このブラウザは Web Speech API に対応していません");
                     SetErrorState();
                     if (ShouldNotify(detail))
-                        ToastWindow.Show("認識ブラウザが Web Speech API に対応していません。Edge/Chrome をご利用ください。", ToastKind.Error);
+                        ToastWindow.Show("お使いのブラウザは音声認識に対応していません。Microsoft Edge か Google Chrome を入れてください。",
+                            ToastKind.Error);
+                    StopAfterFatalError("ブラウザが音声認識に対応していない");
                     break;
                 case "network":
                     _log.Warn("認識でネットワークエラーが発生しました");
@@ -761,7 +817,7 @@ public sealed class RecordingController : IDisposable
             if (!_listening) return;
             StopListening(reason);
         }
-        _tray.SetState(TrayState.Error);
+        _overlay.HideOverlay();
     }
 
     /// <summary>同じ内容の通知を短時間に繰り返さないための判定。</summary>
@@ -777,7 +833,7 @@ public sealed class RecordingController : IDisposable
     private void SetErrorState()
     {
         _inErrorState = true;
-        _tray.SetState(TrayState.Error);
+        RefreshTrayState();
     }
 
     /// <summary>
@@ -789,7 +845,7 @@ public sealed class RecordingController : IDisposable
         if (!_inErrorState) return;
         _inErrorState = false;
         _errorNoticedAtUtc.Clear();
-        _tray.SetState(IsListening ? TrayState.Recording : TrayState.Idle);
+        RefreshTrayState();
         _log.Info("認識できたため、エラー表示を解除しました");
     }
 
@@ -813,6 +869,8 @@ public sealed class RecordingController : IDisposable
                     if (!_listening) { StopSilenceTimer(); return; }
                     _log.Info($"{seconds} 秒間無音が続いたため音声入力を自動停止します");
                     StopListening("無音自動停止");
+                    // 黙って消えると、気づかず話し続けてしまう
+                    _overlay.ShowNotice("無音のため停止しました", TimeSpan.FromSeconds(2));
                 }
             };
             _silenceTimer.Start();

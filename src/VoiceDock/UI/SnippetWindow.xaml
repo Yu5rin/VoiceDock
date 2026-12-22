@@ -10,29 +10,46 @@
     <Window.Resources>
         <ui:OneLineConverter x:Key="OneLine"/>
     </Window.Resources>
-    <Grid Margin="24,20,24,18">
+    <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" Focusable="False">
+    <!-- 高さは ListWindowParts.FitToViewport で画面に合わせる -->
+    <Grid x:Name="RootGrid" Margin="24,20,24,18" Height="600">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition x:Name="ListRow" Height="*" MinHeight="180"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Text="定型文" Style="{StaticResource PageTitle}"/>
-        <StackPanel Grid.Row="1" Margin="0,4,0,14">
+        <StackPanel Grid.Row="1" Margin="0,4,0,10">
             <TextBlock Style="{StaticResource SubText}"
-                       Text="「読み」だけを話すと、登録した本文を入力します（例:「住所」→ 会社の住所）。話した言葉の全体が読みと一致したときだけ働きます。読みは、実際に認識される表記で登録してください（「じゅうしょ」と話して「住所」と認識されるなら「住所」）。"/>
-            <TextBlock x:Name="DisabledWarning" Style="{StaticResource WarnText}" Margin="0,6,0,0" Visibility="Collapsed"
-                       Text="いまは定型文がオフになっています。使うには、設定の「コマンド・辞書」で「定型文を使う」をオンにしてください。"/>
+                       Text="「話す言葉」だけを話すと、登録した本文を入力します（例:「住所」→ 会社の住所）。"/>
+            <Expander Header="登録のしかた">
+                <TextBlock Style="{StaticResource SubText}"
+                           Text="話した言葉の全体が一致したときだけ働きます。話す言葉は、実際に認識される表記で登録してください（「じゅうしょ」と話して「住所」と認識されるなら「住所」）。どう認識されるかは、認識履歴で確かめられます。一覧の項目を選ぶと、上の欄で書き直せます。"/>
+            </Expander>
+            <StackPanel x:Name="DisabledPanel" Margin="0,6,0,0" Visibility="Collapsed">
+                <TextBlock Style="{StaticResource WarnText}"
+                           Text="いまは定型文がオフになっています。使うには、設定の「コマンド・辞書」で「定型文を使う」をオンにしてください。"/>
+                <Button Content="設定を開く" Style="{StaticResource LinkButton}" HorizontalAlignment="Left"
+                        Click="OpenSettings_Click"/>
+            </StackPanel>
+            <Border x:Name="LoadFailedBanner" Style="{StaticResource FormPanel}" Margin="0,8,0,0" Visibility="Collapsed"
+                    BorderBrush="{StaticResource DangerBrush}">
+                <TextBlock x:Name="LoadFailedText" Style="{StaticResource SubText}" Foreground="{StaticResource DangerBrush}"
+                           AutomationProperties.LiveSetting="Assertive"/>
+            </Border>
         </StackPanel>
 
         <!-- 登録フォーム -->
-        <Border Grid.Row="2" Style="{StaticResource FormPanel}" Margin="0,0,0,12">
+        <Border Grid.Row="2" x:Name="FormPanel" Style="{StaticResource FormPanel}" Margin="0,0,0,12">
             <StackPanel>
-                <TextBlock Text="読み（例: 住所 ／ 署名 ／ メールアドレス）" Style="{StaticResource FieldLabel}"/>
-                <TextBox x:Name="PhraseBox" AutomationProperties.Name="読み"/>
+                <TextBlock Text="話す言葉（認識される表記。例: 住所 ／ 署名 ／ メールアドレス）" Style="{StaticResource FieldLabel}"/>
+                <TextBox x:Name="PhraseBox" AutomationProperties.Name="話す言葉"/>
 
                 <TextBlock Text="入力する本文（Enter で改行、Ctrl+Enter で登録）" Style="{StaticResource FieldLabel}" Margin="0,12,0,4"/>
                 <!-- Tab は次の欄へ移るために使う（本文に Tab を入れられるようにすると、キーボードでこの欄から出られなくなる） -->
@@ -41,17 +58,14 @@
                          VerticalContentAlignment="Top"
                          AutomationProperties.Name="入力する本文"/>
 
-                <DockPanel Margin="0,12,0,0" LastChildFill="True">
+                <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                     <Button x:Name="PrimaryButton" Content="追加" Style="{StaticResource PrimaryButton}"
                             Click="Primary_Click" ToolTip="Ctrl+Enter でも実行できます"/>
                     <Button Content="入力欄を空にする" Margin="8,0,0,0" Click="New_Click"
                             ToolTip="入力欄を空にして、新しく登録する状態に戻します"/>
-                    <Button x:Name="UndoDeleteButton" DockPanel.Dock="Right" Content="元に戻す" Margin="8,0,0,0"
-                            Style="{StaticResource LinkButton}" VerticalAlignment="Center" Visibility="Collapsed"
-                            Click="UndoDelete_Click" ToolTip="いま削除した項目を元に戻します"/>
-                    <TextBlock x:Name="FormStatus" Style="{StaticResource SubText}" Margin="12,0,0,0"
-                               VerticalAlignment="Center"/>
-                </DockPanel>
+                </StackPanel>
+                <TextBlock x:Name="FormStatus" Style="{StaticResource SubText}" Margin="0,6,0,0" MinHeight="18"
+                           AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
         </Border>
 
@@ -66,7 +80,7 @@
                        Foreground="{StaticResource SubFgBrush}"/>
             <TextBox Grid.Column="1" x:Name="SearchBox" TextChanged="SearchBox_TextChanged"
                      AutomationProperties.Name="検索"
-                     ToolTip="読み・本文のどちらでも探せます（Ctrl+F）"/>
+                     ToolTip="話す言葉・本文のどちらでも探せます（Ctrl+F）。Esc で消せます"/>
             <TextBlock Grid.Column="2" x:Name="CountText" Style="{StaticResource SubText}"
                        VerticalAlignment="Center" Margin="10,0,0,0"/>
         </Grid>
@@ -78,11 +92,28 @@
                       IsReadOnly="True" CanUserSortColumns="True" CanUserReorderColumns="False"
                       SelectionUnit="FullRow" SelectionMode="Extended"
                       SelectionChanged="Grid_SelectionChanged"
+                      RowStyle="{StaticResource MarkedRow}"
+                      KeyboardNavigation.TabNavigation="Once"
+                      AutomationProperties.Name="定型文の一覧"
                       Background="{StaticResource PanelBrush}">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="読み" Binding="{Binding Phrase}" Width="180"/>
+                    <DataGridTextColumn Header="話す言葉" Binding="{Binding Phrase}" Width="180">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding Phrase}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                     <DataGridTextColumn Header="入力する本文"
-                                        Binding="{Binding Expansion, Converter={StaticResource OneLine}}" Width="*"/>
+                                        Binding="{Binding Expansion, Converter={StaticResource OneLine}}" Width="*">
+                        <DataGridTextColumn.ElementStyle>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                <Setter Property="ToolTip" Value="{Binding Expansion}"/>
+                            </Style>
+                        </DataGridTextColumn.ElementStyle>
+                    </DataGridTextColumn>
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="EmptyText" Style="{StaticResource SubText}"
@@ -90,13 +121,28 @@
                        TextAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed"/>
         </Grid>
 
-        <WrapPanel Grid.Row="5" Margin="0,10,0,0">
-            <Button x:Name="DeleteButton" Content="選んだ項目を削除" Margin="0,0,8,4" Click="DeleteRows_Click"
-                    Style="{StaticResource DangerButton}" IsEnabled="False"
+        <!-- 削除や一括の操作の結果と、元に戻す -->
+        <DockPanel Grid.Row="5" Margin="0,6,0,0" MinHeight="18">
+            <Button x:Name="UndoButton" DockPanel.Dock="Right" Content="元に戻す" Margin="12,0,0,0"
+                    Style="{StaticResource LinkButton}" VerticalAlignment="Top" Visibility="Collapsed"
+                    Click="Undo_Click"/>
+            <TextBlock x:Name="ListStatus" Style="{StaticResource SubText}" AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+
+        <Grid Grid.Row="6" Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="DeleteButton" Content="選んだ項目を削除" Margin="0,0,16,4" VerticalAlignment="Top"
+                    Click="DeleteRows_Click" Style="{StaticResource DangerButton}" IsEnabled="False"
                     ToolTip="Delete キーでも削除できます"/>
-            <Button Content="CSV に書き出す…" Margin="0,0,8,4" Click="Export_Click"
-                    ToolTip="書き出したファイルには、住所などの個人情報が含まれることがあります。取り扱いに注意してください"/>
-            <Button Content="CSV から読み込む…" Margin="0,0,8,4" Click="Import_Click"/>
-        </WrapPanel>
+            <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                <Button x:Name="ExportButton" Content="CSV に書き出す…" Margin="8,0,0,4" Click="Export_Click"
+                        ToolTip="書き出したファイルには、住所などの個人情報が含まれることがあります。取り扱いに注意してください"/>
+                <Button x:Name="ImportButton" Content="CSV から読み込む…" Margin="8,0,0,4" Click="Import_Click"/>
+            </WrapPanel>
+        </Grid>
     </Grid>
+    </ScrollViewer>
 </Window>

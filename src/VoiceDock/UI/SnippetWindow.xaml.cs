@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -31,14 +32,17 @@ public partial class SnippetWindow : Window
     /// <summary>フォームへ読み込んでいる最中は、選択変更などの連鎖を無視する。</summary>
     private bool _loadingForm;
 
-    public SnippetWindow(SnippetService snippets, LogService log)
+    private readonly Action _openSettings;
+
+    public SnippetWindow(SnippetService snippets, LogService log, Action openSettings)
     {
         InitializeComponent();
         WindowBehavior.Attach(this, "Snippets");
         _snippets = snippets;
+        _openSettings = openSettings;
 
         // 定型文をオフにしたまま登録しても働かない。気づけるように知らせる
-        void ShowDisabledWarning() => DisabledWarning.Visibility =
+        void ShowDisabledWarning() => DisabledPanel.Visibility =
             WindowBehavior.Settings?.Current.SnippetsEnabled == false ? Visibility.Visible : Visibility.Collapsed;
         ShowDisabledWarning();
         Activated += (_, _) => ShowDisabledWarning();
@@ -55,10 +59,15 @@ public partial class SnippetWindow : Window
         Grid.PreviewKeyDown += Grid_PreviewKeyDown;
         PreviewKeyDown += Window_PreviewKeyDown;
 
+        ListWindowParts.FitToViewport(Scroller, RootGrid, ListRow);
+
         ClearForm();
         UpdateListState();
+        if (_snippets.LoadFailed) ShowLoadFailed();
         Loaded += (_, _) => PhraseBox.Focus();
     }
+
+    private void OpenSettings_Click(object sender, RoutedEventArgs e) => _openSettings();
 
     // ───────────── フォーム ─────────────
 
@@ -66,7 +75,7 @@ public partial class SnippetWindow : Window
     {
         if (e.Key != Key.Enter) return;
         e.Handled = true;
-        // 本文は改行を含められるため、読みの欄の Enter は本文の欄へ進むだけにする
+        // 本文は改行を含められるため、話す言葉の欄の Enter は本文の欄へ進むだけにする
         ExpansionBox.Focus();
         ExpansionBox.CaretIndex = ExpansionBox.Text.Length;
     }
@@ -95,6 +104,7 @@ public partial class SnippetWindow : Window
     /// <summary>フォームの内容で追加（新規）または更新（編集中）する。</summary>
     private void Submit()
     {
+        if (_snippets.LoadFailed) return;
         var phrase = PhraseBox.Text.Trim();
         // 本文は前後の空白や改行も意図したものである可能性があるため、そのまま使う。
         // ただし改行コードは LF にそろえる
@@ -102,14 +112,22 @@ public partial class SnippetWindow : Window
 
         if (phrase.Length == 0)
         {
-            FormStatus.Text = "読みを入力してください。";
+            ListWindowParts.Report(FormStatus, "話す言葉を入力してください。", error: true);
             PhraseBox.Focus();
             return;
         }
         if (expansion.Trim().Length == 0)
         {
-            FormStatus.Text = "入力する本文を入力してください。";
+            ListWindowParts.Report(FormStatus, "入力する本文を入力してください。", error: true);
             ExpansionBox.Focus();
+            return;
+        }
+
+        // コマンドは定型文より先に判定されるため、同じ言葉は登録しても働かない
+        if (WindowBehavior.Settings?.Current is { } settings && TextProcessor.IsCommandWord(phrase, settings))
+        {
+            ListWindowParts.Report(FormStatus, $"「{phrase}」は音声コマンドとして使われているため、定型文にできません。別の言葉にしてください。", error: true);
+            PhraseBox.Focus();
             return;
         }
 
@@ -119,12 +137,18 @@ public partial class SnippetWindow : Window
                                                   KanaNormalizer.NormalizeKey(r.Phrase) == key);
         if (duplicate != null)
         {
-            bool replace = MessageDialog.Show(this, "同じ読みの登録があります",
-                $"読み「{duplicate.Phrase}」は既に登録されています。\n" +
+            var current = duplicate.Expansion.Length > 80 ? duplicate.Expansion[..80] + "…" : duplicate.Expansion;
+            bool replace = MessageDialog.Show(this, "同じ言葉の登録があります",
+                $"「{duplicate.Phrase}」は既に登録されています。\n" +
                 "（ひらがな・カタカナの違いは同じ言葉として扱います）\n\n" +
-                "いま入力した本文に置き換えますか？",
-                MessageDialogKind.Warning, "置き換える", "キャンセル");
+                $"いまの本文:\n{current}\n\n" +
+                "この本文を、いま入力した本文に置き換えますか？",
+                MessageDialogKind.Danger, "置き換える", "キャンセル");
             if (!replace) return;
+        }
+        var before = _rows.ToList();
+        if (duplicate != null)
+        {
             _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない
             _rows.Remove(duplicate);
         }
@@ -137,8 +161,14 @@ public partial class SnippetWindow : Window
         else
             _rows.Add(entry);
 
-        Persist();
-        ForgetDeleted();
+        bool saved = Persist();
+        ForgetUndo();
+        // 別の項目を上書きした場合は、消えた内容を戻せるようにする
+        if (duplicate != null)
+        {
+            RememberForUndo(before);
+            ListWindowParts.Report(ListStatus, "同じ言葉の登録を上書きしました。");
+        }
         _loadingForm = true;
         Grid.UnselectAll();
         _loadingForm = false;
@@ -146,9 +176,9 @@ public partial class SnippetWindow : Window
         // 検索で絞り込んでいると、いま登録した項目が一覧に出ず、登録できたのか分からない
         if (!MatchesSearch(entry)) SearchBox.Text = "";
         Grid.ScrollIntoView(entry);
-        FormStatus.Text = updated || duplicate != null
+        Report(FormStatus, saved, updated || duplicate != null
             ? $"「{phrase}」を更新しました。"
-            : $"「{phrase}」を登録しました。";
+            : $"「{phrase}」を登録しました。");
         PhraseBox.Focus();
     }
 
@@ -170,7 +200,7 @@ public partial class SnippetWindow : Window
         PhraseBox.Text = entry.Phrase;
         ExpansionBox.Text = entry.Expansion;
         PrimaryButton.Content = "更新";
-        FormStatus.Text = "選んだ項目を書き直せます。新しく登録するときは［入力欄を空にする］を押してください。";
+        ListWindowParts.Report(FormStatus, "選んだ項目を書き直せます。新しく登録するときは［入力欄を空にする］を押してください。");
         _loadingForm = false;
     }
 
@@ -189,11 +219,11 @@ public partial class SnippetWindow : Window
     private bool ConfirmDiscard() =>
         MessageDialog.Show(this, "登録していない入力があります",
             "入力欄の内容は、まだ登録されていません。登録せずに捨てますか？",
-            MessageDialogKind.Warning, "捨てる", "入力に戻る");
+            MessageDialogKind.Danger, "捨てる", "入力に戻る");
 
     private void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0;
+        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0 && !_snippets.LoadFailed;
         if (_loadingForm) return;
 
         // 書きかけの内容があるのに別の項目を選んだら、黙って上書きせずに確かめる
@@ -237,6 +267,8 @@ public partial class SnippetWindow : Window
 
     private void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (ListWindowParts.LeaveGridByTab(e)) return;
+
         if (e.Key == Key.Delete)
         {
             e.Handled = true;
@@ -252,11 +284,22 @@ public partial class SnippetWindow : Window
             SearchBox.Focus();
             SearchBox.SelectAll();
         }
+        else if (e.Key == Key.Escape && SearchBox.IsKeyboardFocused && SearchBox.Text.Length > 0)
+        {
+            // 検索中の Esc は、画面を閉じる前にまず検索を消す
+            e.Handled = true;
+            SearchBox.Text = "";
+        }
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        // 絞り込みで編集中の行が隠れても、入力欄はそのまま保つ
+        _loadingForm = true;
         _view.Refresh();
+        if (_editing != null && _rows.Contains(_editing) && MatchesSearch(_editing)) Grid.SelectedItem = _editing;
+        _loadingForm = false;
+        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0 && !_snippets.LoadFailed;
         UpdateListState();
     }
 
@@ -274,7 +317,11 @@ public partial class SnippetWindow : Window
         int shown = _rows.Count(MatchesSearch);
         CountText.Text = shown == total ? $"{total} 件" : $"{shown} / {total} 件";
 
-        if (total == 0)
+        if (_snippets.LoadFailed)
+        {
+            EmptyText.Visibility = Visibility.Collapsed;
+        }
+        else if (total == 0)
         {
             EmptyText.Text = "まだ登録がありません。上の欄に入力して［追加］を押してください。";
             EmptyText.Visibility = Visibility.Visible;
@@ -292,34 +339,87 @@ public partial class SnippetWindow : Window
 
     private void DeleteRows_Click(object sender, RoutedEventArgs e) => DeleteSelectedRows();
 
-    /// <summary>いま削除した項目（元に戻せるように、元の位置と一緒に覚えておく）。</summary>
-    private List<(int Index, SnippetEntry Entry)> _deleted = new();
+    /// <summary>直前の削除や上書きをする前の一覧（元に戻すためのもの）。null なら戻すものが無い。</summary>
+    private List<SnippetEntry>? _undoRows;
 
-    private void ForgetDeleted()
+    private void RememberForUndo(List<SnippetEntry> before)
     {
-        _deleted = new();
-        UndoDeleteButton.Visibility = Visibility.Collapsed;
+        _undoRows = before;
+        UndoButton.Visibility = Visibility.Visible;
     }
 
-    private void UndoDelete_Click(object sender, RoutedEventArgs e)
+    private void ForgetUndo()
     {
-        if (_deleted.Count == 0) return;
-        foreach (var (index, entry) in _deleted.OrderBy(d => d.Index))
-            _rows.Insert(Math.Min(index, _rows.Count), entry);
-        int count = _deleted.Count;
-        var first = _deleted[0].Entry;
-        ForgetDeleted();
-        Persist();
-        FormStatus.Text = count == 1 ? $"「{first.Phrase}」を元に戻しました。" : $"{count} 件を元に戻しました。";
-        Grid.ScrollIntoView(first);
+        _undoRows = null;
+        UndoButton.Visibility = Visibility.Collapsed;
+        ListStatus.Text = "";
+    }
+
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (_undoRows == null) return;
+        var before = _undoRows;
+        ForgetUndo();
+        bool saved = ReplaceRows(before);
+        Report(ListStatus, saved, "元に戻しました。");
+    }
+
+    /// <summary>一覧をまるごと入れ替えて保存する。入力欄の書きかけは消さない。</summary>
+    private bool ReplaceRows(IReadOnlyList<SnippetEntry> rows)
+    {
+        bool dirty = HasUnsavedInput();
+        _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない
+        Grid.UnselectAll();
+        _rows.Clear();
+        foreach (var row in rows) _rows.Add(row);
+        bool saved = Persist();
+        _loadingForm = false;
+        DeleteButton.IsEnabled = false;
+        RebindForm(dirty);
+        return saved;
+    }
+
+    /// <summary>一覧を入れ替えた後、編集中だった項目を入れ替え後の項目に結び直す。</summary>
+    private void RebindForm(bool dirty)
+    {
+        if (_editing == null) return;
+        var key = KanaNormalizer.NormalizeKey(_editing.Phrase);
+        var match = _rows.FirstOrDefault(r => KanaNormalizer.NormalizeKey(r.Phrase) == key);
+        if (dirty)
+        {
+            _editing = match;
+            PrimaryButton.Content = match == null ? "追加" : "更新";
+        }
+        else if (match != null) LoadIntoForm(match);
+        else ClearForm();
+    }
+
+    /// <summary>保存の成否に合わせて、結果を表示する。</summary>
+    private static void Report(TextBlock target, bool saved, string message) =>
+        ListWindowParts.Report(target,
+            saved ? message : "保存できませんでした。いまの変更は、VoiceDock を終了すると失われます。", error: !saved);
+
+    /// <summary>ファイルを読み取れなかったときは、理由と対処を出し続け、変更できないようにする。</summary>
+    private void ShowLoadFailed()
+    {
+        LoadFailedText.Text =
+            "定型文のファイルを読み取れなかったため、ここでは何も変更できません（中身を失わないための措置です）。\n" +
+            "設定の「全般」にある「バックアップから復元…」で戻すか、VoiceDock を終了して次のファイルを直してから起動し直してください。\n" +
+            AppPaths.SnippetsFile;
+        LoadFailedBanner.Visibility = Visibility.Visible;
+        FormPanel.IsEnabled = false;
+        ImportButton.IsEnabled = false;
+        ExportButton.IsEnabled = false;
+        EmptyText.Visibility = Visibility.Collapsed;
     }
 
     private void DeleteSelectedRows()
     {
+        if (_snippets.LoadFailed) return;
         var targets = Grid.SelectedItems.OfType<SnippetEntry>().ToList();
         if (targets.Count == 0)
         {
-            FormStatus.Text = "削除する項目を一覧から選んでください。";
+            ListWindowParts.Report(ListStatus, "削除する項目を一覧から選んでください。", error: true);
             return;
         }
 
@@ -329,20 +429,20 @@ public partial class SnippetWindow : Window
                 MessageDialogKind.Danger, "削除する", "キャンセル"))
             return;
 
-        _deleted = targets.Select(t => (_rows.IndexOf(t), t)).ToList();
+        var before = _rows.ToList();
         // 自分で一覧を書き換える間は、選択の変化を「別の項目を選んだ」と取り違えない
         _loadingForm = true;
         foreach (var t in targets) _rows.Remove(t);
-        Persist();
+        bool saved = Persist();
         _loadingForm = true;
         Grid.UnselectAll();
         _loadingForm = false;
         ClearForm();
-        UndoDeleteButton.Visibility = Visibility.Visible;
-        DeleteButton.IsEnabled = Grid.SelectedItems.Count > 0;
-        FormStatus.Text = targets.Count == 1
+        RememberForUndo(before);
+        DeleteButton.IsEnabled = false;
+        Report(ListStatus, saved, targets.Count == 1
             ? $"「{targets[0].Phrase}」を削除しました。"
-            : $"{targets.Count} 件を削除しました。";
+            : $"{targets.Count} 件を削除しました。");
     }
 
     private void Export_Click(object sender, RoutedEventArgs e)
@@ -376,33 +476,40 @@ public partial class SnippetWindow : Window
         };
         if (dialog.ShowDialog(this) != true) return;
 
-        if (_rows.Count > 0 &&
-            !MessageDialog.Show(this, "CSV から読み込む",
-                $"いま登録されている {_rows.Count} 件をすべて消して、選んだファイルの内容に置き換えます。\n" +
-                "この操作は取り消せません。",
-                MessageDialogKind.Danger, "置き換える", "キャンセル"))
-            return;
-
         try
         {
-            int count = _snippets.ImportCsv(dialog.FileName);
-            _loadingForm = true;   // 自分で一覧を書き換える間は、選択の変化に反応しない（ClearForm で戻る）
-            _rows.Clear();
-            foreach (var entry in _snippets.Entries) _rows.Add(entry);
-            ForgetDeleted();
-            ClearForm();
-            ToastWindow.Show($"定型文を CSV から読み込みました（{count} 件）。");
+            // 先に中身を調べ、読み込めないファイルでは何も変えない
+            var table = _snippets.ReadCsv(dialog.FileName);
+            var skipped = table.Skipped > 0 ? $"話す言葉か本文が無い {table.Skipped} 行は飛ばします。" : "";
+            if (_rows.Count > 0 &&
+                !MessageDialog.Show(this, "CSV から読み込む",
+                    $"いま登録されている {_rows.Count} 件をすべて消して、ファイルの {table.Entries.Count} 件に置き換えます。{skipped}\n" +
+                    "置き換えた直後は「元に戻す」で戻せます（この画面を閉じるまで）。",
+                    MessageDialogKind.Danger, "置き換える", "キャンセル"))
+                return;
+
+            var before = _rows.ToList();
+            ForgetUndo();
+            bool saved = ReplaceRows(table.Entries);
+            RememberForUndo(before);
+            _log.Info($"定型文を CSV からインポートしました: {dialog.FileName} ({table.Entries.Count} 件)");
+            Report(ListStatus, saved, $"CSV から {table.Entries.Count} 件を読み込みました。{skipped.Replace("飛ばします", "飛ばしました")}");
+        }
+        catch (InvalidDataException ex)
+        {
+            _log.Warn($"定型文の CSV を読み込めませんでした: {ex.Message}");
+            ListWindowParts.Report(ListStatus, $"読み込めませんでした。{ex.Message}", error: true);
         }
         catch (Exception ex)
         {
             _log.Error($"定型文の読み込みに失敗しました: {ex}");
-            ToastWindow.Show($"読み込めませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+            ListWindowParts.Report(ListStatus, $"読み込めませんでした。{UserMessage.Describe(ex)}", error: true);
         }
     }
 
     // ───────────── 保存・終了 ─────────────
 
-    private void Persist() => _snippets.Replace(_rows);
+    private bool Persist() => _snippets.Replace(_rows);
 
     private void Window_Closing(object sender, CancelEventArgs e)
     {
@@ -410,7 +517,7 @@ public partial class SnippetWindow : Window
         if (!HasUnsavedInput() || WindowBehavior.ForceClosing) return;
         if (!MessageDialog.Show(this, "登録していない入力があります",
                 "入力欄の内容は、まだ登録されていません。登録せずに閉じますか？",
-                MessageDialogKind.Warning, "登録せずに閉じる", "入力に戻る"))
+                MessageDialogKind.Danger, "登録せずに閉じる", "入力に戻る"))
             e.Cancel = true;
     }
 }

@@ -93,6 +93,9 @@ public sealed class SpeechBridgeServer : IDisposable
     /// <summary>認識エラー（Web Speech API の error など）。</summary>
     public event Action<string>? RecognitionError;
 
+    /// <summary>直近の認識エラー（動作チェックで表示する）。その後に認識できたら消える。</summary>
+    public (string Detail, DateTime At)? LastRecognitionError { get; private set; }
+
     /// <summary>
     /// 実際の認識モードの通知。
     /// "local"=端末内処理 / "downloading"=言語パック取得中（今回はクラウド）
@@ -102,6 +105,14 @@ public sealed class SpeechBridgeServer : IDisposable
 
     /// <summary>直近の音声入力で使った認識の方式（まだ一度も無ければ null）。設定画面で表示する。</summary>
     public string? LastRecognitionMode { get; private set; }
+
+    /// <summary>
+    /// 直近の音声入力がマイクの問題で失敗したときのエラー名（not-allowed / service-not-allowed / audio-capture）。
+    /// 次に認識を始めるときに消す。
+    /// </summary>
+    public string? LastMicError { get; private set; }
+
+    public void ClearMicError() => LastMicError = null;
 
     public SpeechBridgeServer(LogService log)
     {
@@ -135,6 +146,7 @@ public sealed class SpeechBridgeServer : IDisposable
     {
         // 言語コードは JSON にそのまま埋め込むため、英字とハイフン以外は受け付けない
         if (lang.Any(c => !(char.IsAsciiLetter(c) || c == '-'))) lang = "ja-JP";
+        LastMicError = null;
         return SendCommandAsync("start",
             $",\"processLocally\":{(processLocally ? "true" : "false")},\"lang\":\"{lang}\"" +
             $",\"mic\":{JsonSerializer.Serialize(micId)},\"micLabel\":{JsonSerializer.Serialize(micLabel)}");
@@ -274,6 +286,7 @@ public sealed class SpeechBridgeServer : IDisposable
                     {
                         // rising: 語尾が上がった（疑問のイントネーション）とブラウザ側で判定したか
                         bool rising = root.TryGetProperty("rising", out var rv) && rv.ValueKind == JsonValueKind.True;
+                        LastRecognitionError = null;
                         FinalText?.Invoke(ft.GetString() ?? "", rising);
                     }
                     break;
@@ -310,6 +323,10 @@ public sealed class SpeechBridgeServer : IDisposable
                     break;
                 case "error":
                     var detail = root.TryGetProperty("detail", out var de) ? de.GetString() : "";
+                    if (detail is "not-allowed" or "service-not-allowed" or "audio-capture") LastMicError = detail;
+                    // 止めたとき・無音のときに出るものは、異常ではない
+                    if (detail is { Length: > 0 } and not "aborted" and not "no-speech")
+                        LastRecognitionError = (detail, DateTime.Now);
                     RecognitionError?.Invoke(detail ?? "");
                     break;
                 case "devices":

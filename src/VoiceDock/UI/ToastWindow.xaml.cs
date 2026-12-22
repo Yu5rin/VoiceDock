@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -23,12 +25,35 @@ public partial class ToastWindow : Window
     /// <summary>表示中のトースト。同じ位置に重ねないよう、下から順に積むために保持する。</summary>
     private static readonly List<ToastWindow> Visible = new();
 
+    /// <summary>右下に出しているオーバーレイの範囲（ピクセル）。通知はその上に積む。</summary>
+    private static System.Drawing.Rectangle? _overlayBounds;
+
     private readonly ToastKind _kind;
+
+    /// <summary>クリックで行う操作（無ければ null）。</summary>
+    private readonly Action? _onClick;
+
+    /// <summary>利用者が閉じたときに行うこと。</summary>
+    private Action? _onDismissed;
+
+    /// <summary>利用者が閉じるまで残すか。</summary>
+    private bool _persistent;
+
+    private bool _dismissed;
 
     private ToastWindow(string message, ToastKind kind, Action? onClick = null, string? actionHint = null)
     {
         InitializeComponent();
         _kind = kind;
+        _onClick = onClick;
+
+        // Windows の「テキストのサイズ」に合わせる
+        double textScale = WindowBehavior.TextScale();
+        if (textScale > 1 && Content is FrameworkElement content)
+        {
+            content.LayoutTransform = new ScaleTransform(textScale, textScale);
+            MaxWidth *= textScale;
+        }
         MessageText.Text = message;
         AccentBar.Background = (Brush)FindResource(kind switch
         {
@@ -42,6 +67,7 @@ public partial class ToastWindow : Window
         MouseLeave += (_, _) => _timer?.Start();
 
         // 大事な知らせは、目を離している間に消えてしまわないようにする
+        if (kind == ToastKind.Warning) TitleText.Text = "VoiceDock — 注意";
         if (kind == ToastKind.Error)
         {
             TitleText.Text = "VoiceDock — 確認してください";
@@ -55,12 +81,9 @@ public partial class ToastWindow : Window
             DismissHint.Visibility = Visibility.Visible;
         }
 
-        // どの通知もクリックで閉じられるようにする
-        MouseLeftButtonDown += (_, _) =>
-        {
-            FadeOutAndClose();
-            onClick?.Invoke();
-        };
+        // どの通知もクリックで閉じられるようにする。「×」は操作を実行せずに閉じる
+        MouseLeftButtonDown += (_, _) => Dismiss(runAction: true);
+        CloseButton.Click += (_, _) => Dismiss(runAction: false);
 
         SourceInitialized += (_, _) => ApplyNoActivateStyle();
     }
@@ -73,7 +96,8 @@ public partial class ToastWindow : Window
     /// クリックで操作を行うトーストを表示する。actionHint は押すと何が起きるかの案内。
     /// 読んでから押せるよう、表示時間は通常より長くする。
     /// </summary>
-    public static void Show(string message, ToastKind kind, Action? onClick, string? actionHint)
+    public static void Show(string message, ToastKind kind, Action? onClick, string? actionHint,
+        bool persistent = false, Action? onDismissed = null)
     {
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher == null) return;
@@ -87,24 +111,62 @@ public partial class ToastWindow : Window
                 if (same._timer is { } running) { running.Stop(); running.Start(); }
                 return;
             }
-            var toast = new ToastWindow(message, kind, onClick, actionHint) { _hasAction = onClick != null };
+            var toast = new ToastWindow(message, kind, onClick, actionHint)
+            {
+                _persistent = persistent,
+                _onDismissed = onDismissed,
+            };
             toast.ShowToast();
         });
     }
 
-    /// <summary>クリックで操作を行う通知かどうか。</summary>
-    private bool _hasAction;
+    /// <summary>通知が出ているか（トレイメニュー用。UI スレッドで呼ぶ）。</summary>
+    public static bool HasVisible => Visible.Count > 0;
+
+    /// <summary>操作のある通知が出ているか（UI スレッドで呼ぶ）。</summary>
+    public static bool HasAction => Visible.Any(t => t._onClick != null && !t._dismissed);
+
+    /// <summary>いちばん新しい通知の操作を実行する（キーボードで操作できるよう、トレイメニューから呼ぶ）。</summary>
+    public static void RunLatestAction() =>
+        Visible.LastOrDefault(t => t._onClick != null && !t._dismissed)?.Dismiss(runAction: true);
+
+    /// <summary>出ている通知をすべて閉じる。</summary>
+    public static void CloseAll()
+    {
+        foreach (var toast in Visible.ToList()) toast.Dismiss(runAction: false);
+    }
+
+    /// <summary>右下のオーバーレイの範囲を伝える（出ていなければ null）。通知が重ならないよう積み直す。</summary>
+    public static void SetOverlayBounds(System.Drawing.Rectangle? bounds)
+    {
+        _overlayBounds = bounds;
+        if (Visible.Count > 0) Restack();
+    }
+
+    private void Dismiss(bool runAction)
+    {
+        if (_dismissed) return;
+        _dismissed = true;
+        _timer?.Stop();
+        _timer = null;
+        _onDismissed?.Invoke();
+        FadeOutAndClose();
+        if (runAction) _onClick?.Invoke();
+    }
 
     /// <summary>自動で消すためのタイマー（エラーの通知は自動で消さないので null）。</summary>
     private DispatcherTimer? _timer;
 
     private void ShowToast()
     {
-        // 同時に出しすぎると読めないため、古いものから閉じる
+        // 同時に出しすぎると読めないため、お知らせ、次に注意の古いものから閉じる。
+        // 読んでいないエラーと、閉じるまで残す案内は閉じない
         while (Visible.Count >= MaxVisible)
         {
-            var oldest = Visible[0];
-            Visible.RemoveAt(0);
+            var oldest = Visible.FirstOrDefault(t => t._kind == ToastKind.Info && !t._persistent)
+                         ?? Visible.FirstOrDefault(t => t._kind == ToastKind.Warning && !t._persistent);
+            if (oldest == null) break;
+            Visible.Remove(oldest);
             try { oldest.Close(); } catch { /* 既に閉じている場合は無視 */ }
         }
 
@@ -122,12 +184,14 @@ public partial class ToastWindow : Window
         BeginAnimation(OpacityProperty,
             new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = new QuadraticEase() });
 
+        Announce();
+
         // エラーは自動で消さない。見落とすと原因が分からないまま使い続けることになる
-        if (_kind == ToastKind.Error) return;
+        if (_kind == ToastKind.Error || _persistent) return;
 
         // 長い文章ほど読む時間が要るため、文字数に応じて表示時間を伸ばす
         var duration = Duration + TimeSpan.FromMilliseconds(Math.Min(4000, MessageText.Text.Length * 60));
-        if (_hasAction) duration += TimeSpan.FromSeconds(4);
+        if (_onClick != null) duration += TimeSpan.FromSeconds(4);
         var timer = new DispatcherTimer { Interval = duration };
         timer.Tick += (_, _) =>
         {
@@ -136,6 +200,25 @@ public partial class ToastWindow : Window
         };
         _timer = timer;
         timer.Start();
+    }
+
+    /// <summary>フォーカスを奪わないまま、スクリーンリーダーに内容を知らせる。</summary>
+    private void Announce()
+    {
+        try
+        {
+            UIElementAutomationPeer.CreatePeerForElement(this)?.RaiseNotificationEvent(
+                AutomationNotificationKind.Other,
+                _kind == ToastKind.Error
+                    ? AutomationNotificationProcessing.ImportantAll
+                    : AutomationNotificationProcessing.All,
+                $"{TitleText.Text}。{MessageText.Text}",
+                "VoiceDockToast");
+        }
+        catch
+        {
+            // 対応していない環境では読み上げないだけ
+        }
     }
 
     private void FadeOutAndClose()
@@ -163,6 +246,9 @@ public partial class ToastWindow : Window
         int margin = (int)Math.Round(16 * scale);
         int gap = (int)Math.Round(8 * scale);
         int bottom = area.Bottom - margin;
+        // 右下のオーバーレイがあるモニターでは、認識中の文字を隠さないようその上に積む
+        if (_overlayBounds is { } overlay && overlay.IntersectsWith(area))
+            bottom = Math.Min(bottom, overlay.Top - gap);
 
         // 新しいものが下に来るよう、末尾から積む
         for (int i = Visible.Count - 1; i >= 0; i--)

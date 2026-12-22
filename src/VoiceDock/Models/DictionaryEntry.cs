@@ -30,7 +30,7 @@ public class DictionaryEntry
 
     /// <summary>一覧に表示する一致のしかた。</summary>
     [JsonIgnore]
-    public string MatchLabel => WholeOnly ? "全体のみ" : "部分でも";
+    public string MatchLabel => WholeOnly ? "全体のみ" : "文の一部でも";
 
     public DictionaryEntry Clone() => (DictionaryEntry)MemberwiseClone();
 }

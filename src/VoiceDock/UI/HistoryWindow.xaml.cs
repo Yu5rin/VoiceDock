@@ -13,19 +13,28 @@ namespace VoiceDock.UI;
 /// </summary>
 public partial class HistoryWindow : Window
 {
+    /// <summary>今日の分は時刻だけ、日をまたいだ分は日付も表示する（起動したまま何日も使うため）。</summary>
+    private static string FormatTime(DateTime time) =>
+        time.Date == DateTime.Today ? time.ToString("HH:mm:ss") : time.ToString("M/d HH:mm");
+
+    /// <summary>「よく取り消す文章」の一覧の 1 行。</summary>
+    public sealed record UndoneRow(string Text, int Count, DateTime LastTime)
+    {
+        public string TimeLabel => FormatTime(LastTime);
+    }
+
     /// <summary>一覧の 1 行（入力先が空のときに分かる表示を添える）。</summary>
     public sealed record Row(DateTime Time, string Text, string App)
     {
         public string AppLabel => App.Length > 0 ? App : "（入らなかった）";
 
-        /// <summary>今日の分は時刻だけ、日をまたいだ分は日付も表示する（起動したまま何日も使うため）。</summary>
-        public string TimeLabel => Time.Date == DateTime.Today ? Time.ToString("HH:mm:ss") : Time.ToString("M/d HH:mm");
+        public string TimeLabel => FormatTime(Time);
     }
 
     private readonly RecordingController _controller;
     private readonly Action<string> _registerToDictionary;
     private readonly ObservableCollection<Row> _rows = new();
-    private readonly ObservableCollection<UndoneText> _undoneRows = new();
+    private readonly ObservableCollection<UndoneRow> _undoneRows = new();
 
     public HistoryWindow(RecordingController controller, Action<string> registerToDictionary)
     {
@@ -54,14 +63,14 @@ public partial class HistoryWindow : Window
     /// <summary>集計を読み直す。選んでいた文章は、並びが変わっても選んだままにする。</summary>
     private void ReloadUndone()
     {
-        var selectedText = (UndoneGrid.SelectedItem as UndoneText)?.Text;
+        var selectedText = (UndoneGrid.SelectedItem as UndoneRow)?.Text;
         _undoneRows.Clear();
-        foreach (var u in _controller.UndoneTexts) _undoneRows.Add(u);
+        foreach (var u in _controller.UndoneTexts) _undoneRows.Add(new UndoneRow(u.Text, u.Count, u.LastTime));
         UndoneGrid.SelectedItem = _undoneRows.FirstOrDefault(u => u.Text == selectedText) ?? _undoneRows.FirstOrDefault();
         UpdateUndoneState();
     }
 
-    private UndoneText? SelectedUndone => UndoneGrid.SelectedItem as UndoneText;
+    private UndoneRow? SelectedUndone => UndoneGrid.SelectedItem as UndoneRow;
 
     private void UpdateUndoneState()
     {
@@ -69,6 +78,7 @@ public partial class HistoryWindow : Window
         bool has = SelectedUndone != null;
         UndoneRegisterButton.IsEnabled = has;
         UndoneCopyButton.IsEnabled = has;
+        ShowDetail(UndoneDetailBox, SelectedUndone?.Text);
         ClearButton.IsEnabled = _rows.Count > 0 || _undoneRows.Count > 0;
     }
 
@@ -96,8 +106,16 @@ public partial class HistoryWindow : Window
     private void OnHistoryAdded(RecognitionRecord record) =>
         Dispatcher.BeginInvoke(() =>
         {
+            // 利用者が古い行を選び直していなければ、選択も新しい行へ移す
+            bool followNewest = Grid.SelectedIndex <= 0;
             _rows.Insert(0, ToRow(record));
-            UpdateTarget();
+            while (_rows.Count > RecordingController.MaxHistory) _rows.RemoveAt(_rows.Count - 1);
+            if (followNewest)
+            {
+                Grid.SelectedIndex = 0;
+                Grid.ScrollIntoView(_rows[0]);
+            }
+            UpdateState();
         });
 
     private void OnHistoryCleared() => Dispatcher.BeginInvoke(() => _rows.Clear());
@@ -108,7 +126,8 @@ public partial class HistoryWindow : Window
     {
         EmptyText.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         bool has = Selected != null;
-        ReinjectButton.IsEnabled = has;
+        ReinjectButton.IsEnabled = has && _controller.LastTargetApp.Length > 0;
+        ShowDetail(DetailBox, Selected?.Text);
         CopyButton.IsEnabled = has;
         RegisterButton.IsEnabled = has;
         ClearButton.IsEnabled = _rows.Count > 0 || _undoneRows.Count > 0;
@@ -120,33 +139,60 @@ public partial class HistoryWindow : Window
         var app = _controller.LastTargetApp;
         TargetText.Text = app.Length > 0
             ? $"「もう一度入力」の入力先: {app}（最後に音声入力したアプリ）"
-            : "「もう一度入力」は、音声入力で一度文字を入力したあとに使えます。";
+            : "「もう一度入力」は、音声入力で一度文字を入力すると押せるようになります。";
     }
+
+    /// <summary>全文の欄を更新する。同じ内容なら触らない（選んでいる範囲が消えないように）。</summary>
+    private static void ShowDetail(TextBox box, string? text)
+    {
+        if (box.Text != (text ?? "")) box.Text = text ?? "";
+    }
+
+    private void Window_Activated(object? sender, EventArgs e) => UpdateState();
 
     private void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateState();
 
-    /// <summary>Ctrl+C で文章だけをコピーする（表の標準のコピーだと、時刻や入力先も一緒に入ってしまう）。</summary>
+    /// <summary>
+    /// Enter と Ctrl+C は文章だけをコピーする（表の標準のコピーだと、時刻や入力先も一緒に入ってしまう）。
+    /// Tab はセルを順にたどらず、表から抜ける。
+    /// </summary>
     private void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.C || Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (LeaveGridByTab(e, DetailBox)) return;
+        if (!IsCopyKey(e)) return;
         e.Handled = true;
         Copy_Click(sender, e);
     }
 
     private void UndoneGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.C || Keyboard.Modifiers != ModifierKeys.Control) return;
+        if (LeaveGridByTab(e, UndoneDetailBox)) return;
+        if (!IsCopyKey(e)) return;
         e.Handled = true;
         UndoneCopy_Click(sender, e);
     }
 
+    private static bool IsCopyKey(KeyEventArgs e) =>
+        (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) ||
+        (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control);
+
+    /// <summary>表の中の Tab は、次は全文の欄へ、Shift+Tab はタブの見出しへ移す。</summary>
+    private bool LeaveGridByTab(KeyEventArgs e, TextBox next)
+    {
+        if (e.Key != Key.Tab || (Keyboard.Modifiers & ~ModifierKeys.Shift) != ModifierKeys.None) return false;
+        e.Handled = true;
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) (Tabs.SelectedItem as TabItem)?.Focus();
+        else next.Focus();
+        return true;
+    }
+
     private void Grid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        // 行そのものをダブルクリックしたときだけ入力する。見出しやスクロールバーの
-        // ダブルクリックで、意図せず他のアプリへ文字が入らないようにする
+        // ダブルクリックは「開く」つもりで押されやすいので、他のアプリへは入力せずコピーにする。
+        // 見出しやスクロールバーのダブルクリックには反応しない
         if (e.OriginalSource is not DependencyObject source) return;
         if (ItemsControl.ContainerFromElement(Grid, source) is not DataGridRow) return;
-        if (Selected != null) Reinject_Click(sender, e);
+        Copy_Click(sender, e);
     }
 
     private async void Reinject_Click(object sender, RoutedEventArgs e)
@@ -154,7 +200,7 @@ public partial class HistoryWindow : Window
         if (Selected is not { } row) return;
         if (!await _controller.ReinjectAsync(row.Text))
         {
-            ToastWindow.Show("入力先のウィンドウが見つかりません（閉じられたか、まだ一度も入力していません）。［コピー］して貼り付けてください。", ToastKind.Warning);
+            ToastWindow.Show("入力できませんでした（入力先のウィンドウか入力欄が見つかりません）。［コピー］して貼り付けてください。", ToastKind.Warning);
         }
     }
 

@@ -5,6 +5,13 @@
         Width="680" Height="540" MinWidth="540" MinHeight="380"
         Style="{StaticResource WindowStyle}"
         WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="ToVisibility"/>
+        <!-- 選択肢の列はセルで止まらず、Tab 一回で中の選択肢へ移れるようにする -->
+        <Style x:Key="ControlCell" TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}">
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+    </Window.Resources>
     <Grid Margin="24,20,24,18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -16,10 +23,19 @@
         </Grid.RowDefinitions>
 
         <TextBlock Grid.Row="0" Text="アプリ別の設定" Style="{StaticResource PageTitle}"/>
-        <TextBlock Grid.Row="1" Style="{StaticResource SubText}" Margin="0,4,0,14"
-                   Text="特定のアプリだけ、文字の入れ方と改行のキーを変えられます。「共通の設定に従う」のままの項目は、設定画面で選んだとおりに動きます。&#10;・文字が入らないアプリ（一部の業務システム、リモートデスクトップなど）→ 文字の入れ方を「貼り付けで入れる」&#10;・Excel のセルの中で改行したい → 改行を「Alt+Enter」　・Shift+Enter で改行できないアプリ → 改行を「Enter」"/>
+        <StackPanel Grid.Row="1" Margin="0,4,0,12">
+            <TextBlock Style="{StaticResource SubText}" Text="特定のアプリだけ、文字の入れ方と改行のキーを変えられます。"/>
+            <Expander Header="困ったときの直し方" Margin="0,4,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource SubText}" Text="文字が入らないアプリ（一部の業務システム、リモート デスクトップなど）: 文字の入れ方を「貼り付けで入れる」にします。"/>
+                    <TextBlock Style="{StaticResource SubText}" Text="Excel のセルの中で改行したい: 改行のキーを「Alt+Enter」にします。"/>
+                    <TextBlock Style="{StaticResource SubText}" Text="Shift+Enter で改行できないアプリ: 改行のキーを「Enter」にします。"/>
+                    <TextBlock Style="{StaticResource SubText}" Text="名前を直接入力するときは、プログラムのファイル名から .exe を除いたものを入れます（例: notepad、chrome、EXCEL、ms-teams）。"/>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
 
-        <!-- 追加行: 入力先として使ったことのあるアプリから選ぶ / 手入力もできる -->
+        <!-- 追加行: 起動中のアプリと、入力先になったアプリから選ぶ / 手入力もできる -->
         <Grid Grid.Row="2" Margin="0,0,0,4">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -27,13 +43,18 @@
             </Grid.ColumnDefinitions>
             <ComboBox Grid.Column="0" x:Name="AppCombo" IsEditable="True"
                       AutomationProperties.Name="追加するアプリ"
-                      KeyDown="AppCombo_KeyDown"
-                      ToolTip="プロセス名（拡張子なし）。例: notepad, chrome, EXCEL, Teams"/>
+                      KeyDown="AppCombo_KeyDown" DropDownOpened="AppCombo_DropDownOpened"
+                      ToolTip="▼ から選ぶか、名前を入力します（例: notepad、chrome、EXCEL、ms-teams）"/>
             <Button Grid.Column="1" Content="追加" MinWidth="88" Margin="8,0,0,0" Click="Add_Click"
                     Style="{StaticResource PrimaryButton}"/>
         </Grid>
-        <TextBlock Grid.Row="3" x:Name="StatusText" Style="{StaticResource SubText}" Margin="0,2,0,8"
-                   Text="▼ を押すと、これまでに音声入力で文字を入れたアプリから選べます。名前（例: EXCEL）を直接入力することもできます。"/>
+        <DockPanel Grid.Row="3" Margin="0,2,0,8">
+            <Button DockPanel.Dock="Right" x:Name="UndoButton" Content="元に戻す" Style="{StaticResource LinkButton}"
+                    Margin="8,0,0,0" VerticalAlignment="Top" Visibility="Collapsed" Click="Undo_Click"/>
+            <TextBlock x:Name="StatusText" Style="{StaticResource SubText}"
+                       AutomationProperties.LiveSetting="Polite"
+                       Text="▼ で、起動中のアプリから選べます。一覧に無いアプリは、起動してから ▼ を開き直してください。"/>
+        </DockPanel>
 
         <Grid Grid.Row="4">
             <DataGrid x:Name="Grid"
@@ -43,12 +64,22 @@
                   SelectionUnit="FullRow" SelectionMode="Extended"
                   Background="{StaticResource PanelBrush}">
                 <DataGrid.Columns>
-                    <DataGridTextColumn Header="アプリ（プロセス名）" Binding="{Binding AppName}" Width="*" IsReadOnly="True"/>
-                    <DataGridTemplateColumn Header="文字の入れ方" Width="190">
+                    <DataGridTemplateColumn Header="アプリ" Width="*" MinWidth="140" IsReadOnly="True">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Style="{StaticResource SubText}" Text="未設定（保存されません）"
+                                               Visibility="{Binding IsUnset, Converter={StaticResource ToVisibility}}"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTemplateColumn Header="文字の入れ方" Width="170" CellStyle="{StaticResource ControlCell}">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <ComboBox SelectedIndex="{Binding MethodIndex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                          Margin="0,2" AutomationProperties.Name="文字の入れ方">
+                                          Margin="0,2" AutomationProperties.Name="{Binding MethodAutomationName}">
                                     <ComboBoxItem Content="共通の設定に従う"/>
                                     <ComboBoxItem Content="キー入力として送る"/>
                                     <ComboBoxItem Content="貼り付けで入れる"/>
@@ -56,11 +87,11 @@
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Header="改行のキー" Width="180">
+                    <DataGridTemplateColumn Header="改行のキー" Width="160" CellStyle="{StaticResource ControlCell}">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <ComboBox SelectedIndex="{Binding NewlineIndex, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                          Margin="0,2" AutomationProperties.Name="改行のキー">
+                                          Margin="0,2" AutomationProperties.Name="{Binding NewlineAutomationName}">
                                     <ComboBoxItem Content="共通の設定に従う"/>
                                     <ComboBoxItem Content="Shift+Enter"/>
                                     <ComboBoxItem Content="Enter"/>

@@ -36,6 +36,12 @@ public partial class SettingsWindow : Window
     /// <summary>一覧を作り直している間は、選択の変化を設定に書かない。</summary>
     private bool _buildingMicList;
 
+    /// <summary>選んでいるマイクが、一覧に見つからないか。</summary>
+    private bool _micMissing;
+
+    /// <summary>上部の「確認する」で移る先（タブと、その中の部品）。</summary>
+    private (int Tab, FrameworkElement Target) _statusJump;
+
     /// <summary>最後に開いていたタブ（開き直したときに、同じ場所を出す）。</summary>
     private static int _lastTab;
 
@@ -54,6 +60,8 @@ public partial class SettingsWindow : Window
         _backup = backup;
         _bridge = bridge;
         _host = host;
+        // 作業領域より高いと下の帯がタスクバーに隠れるため、開くときに高さを抑える
+        Height = Math.Max(MinHeight, Math.Min(Height, SystemParameters.WorkArea.Height));
         _opened = settings.Current.Clone();
         _openedKey = ComparisonKey(_opened);
 
@@ -204,6 +212,7 @@ public partial class SettingsWindow : Window
         }
         AutomationProperties.SetHelpText(NewlineCombo, "Shift+Enter は、Enter で送信するチャットでも誤って送信しません");
 
+        UpdateHotkeyButtonNames();
         UpdateDependentItems();
         RefreshStatus();
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -234,6 +243,7 @@ public partial class SettingsWindow : Window
         SetVisible(JapaneseOnlyNote, !japanese);
         SetVisible(PunctuationWarning, japanese && !s.VoiceCommandsEnabled && s.RemoveRecognizerPunctuation && !s.AutoPeriod);
         KeepPunctuationCheck.IsEnabled = japanese;
+        SetVisible(KeepPunctuationNote, !japanese);
         var example = japanese
             ? "今日は雨ですが" + (s.RemoveRecognizerPunctuation ? "" : "、") + "行きます" + (s.AutoPeriod ? "。" : "")
             : "It is raining" + (s.AutoPeriod ? "." : "");
@@ -246,6 +256,8 @@ public partial class SettingsWindow : Window
             : "取り消しを使う（「undo」「scratch that」と話すか、ホットキーで）";
         VoiceCommandsCheck.Content = japanese ? "記号・改行と、音声入力を止める言葉（「終了」など）を使う"
             : "記号・改行と、音声入力を止める言葉（「stop listening」など）を使う";
+        KeyCommandsCheck.Content = japanese ? "キー操作の言葉（「送信」で Enter など）を使う"
+            : "キー操作の言葉（「send」で Enter など）を使う";
         VoiceCommandExpander.Header = "記号・改行の言葉を見る" + (s.VoiceCommandsEnabled ? "" : "（いまはオフ）");
         KeyCommandExpander.Header = "キー操作の言葉を見る" + (s.KeyCommandsEnabled ? "" : "（いまはオフ）");
 
@@ -274,15 +286,16 @@ public partial class SettingsWindow : Window
         // 読み上げソフトに、各項目の下の説明や、選べない理由も伝える（F16）
         AutomationProperties.SetHelpText(AutoUpdateCheck, AutoUpdateNote.Text);
         AutomationProperties.SetHelpText(TryBox, TryNote.Text);
-        AutomationProperties.SetHelpText(KeepPunctuationCheck, PunctuationExample.Text);
+        AutomationProperties.SetHelpText(KeepPunctuationCheck,
+            japanese ? PunctuationExample.Text : KeepPunctuationNote.Text + "。" + PunctuationExample.Text);
         AutomationProperties.SetHelpText(AutoPeriodCheck, PunctuationExample.Text);
         AutomationProperties.SetHelpText(LogRecognitionCheck, LogNote.Text);
         AutomationProperties.SetHelpText(LocalRecognitionCheck, LocalNote(s));
         AutomationProperties.SetHelpText(KanjiNumberCheck, japanese ? "" : JapaneseOnlyNote.Text);
         AutomationProperties.SetHelpText(QuestionCheck, "声の高さはこの PC の中で調べます。付かないことや、余分に付くことがあります");
-        AutomationProperties.SetHelpText(SnippetsCheck, "辞書は誤認識を直し、定型文は短い読みから長い文章を入れます");
+        AutomationProperties.SetHelpText(SnippetsCheck, "辞書は誤認識を直し、定型文は短い言葉を話すと長い文章を入れます");
 
-        RevertButton.IsEnabled = ComparisonKey(s) != _openedKey;
+        SetVisible(RevertButton, ComparisonKey(s) != _openedKey);
     }
 
     /// <summary>2 つの設定で違っている項目の、画面上の名前。</summary>
@@ -313,7 +326,7 @@ public partial class SettingsWindow : Window
             [nameof(AppSettings.RemoveFillers)] = "つなぎ言葉",
             [nameof(AppSettings.CharacterWidth)] = "英数字の幅",
             [nameof(AppSettings.VoiceCommandsEnabled)] = "音声コマンド",
-            [nameof(AppSettings.KeyCommandsEnabled)] = "キー操作のコマンド",
+            [nameof(AppSettings.KeyCommandsEnabled)] = "キー操作の言葉",
             [nameof(AppSettings.SnippetsEnabled)] = "定型文を使うか",
             [nameof(AppSettings.Browser)] = "使うブラウザ",
             [nameof(AppSettings.PreferLocalRecognition)] = "この PC の中での認識",
@@ -432,18 +445,8 @@ public partial class SettingsWindow : Window
             : status.BrowserName == null ? "いま使っているブラウザ: なし"
             : wanted != null && wanted != status.BrowserName ? $"{wanted} が見つからないため、{status.BrowserName} を使っています"
             : $"いま使っているブラウザ: {status.BrowserName}");
-        var before = ReadyText.Text;
-        SetText(ReadyText, status.Restarting ? "認識エンジンを準備しています…"
-            : status.EngineFailed ? "使えません: 認識エンジン（Edge / Chrome）を起動できていません"
-            : _bridge is not { IsConnected: true } ? "認識エンジンを準備しています…"
-            : !status.HotkeyRegistered && _capturing == null ? "ホットキーが使えません（トレイメニューからは始められます）"
-            : $"話せます。{HotkeySpec.Display(s.Hotkey)} で音声入力を始めます");
-        ReadyText.Foreground = (System.Windows.Media.Brush)FindResource(
-            status.Restarting ? "SubFgBrush"
-            : status.EngineFailed || (!status.HotkeyRegistered && _capturing == null) ? "WarnBrush"
-            : _bridge is { IsConnected: true } ? "SuccessBrush" : "SubFgBrush");
-        SetVisible(RestartEngineButton, status.EngineFailed && !status.Restarting);
-        if (ReadyText.Text != before) Announce(ReadyText);
+        UpdateMicWarning();
+        UpdateReadyState(s, status);
 
         // 認識用ページから返事が無いまま「調べています」が残らないようにする
         if (_micRefreshRequested && DateTime.UtcNow - _micRefreshStarted > TimeSpan.FromSeconds(8))
@@ -465,6 +468,86 @@ public partial class SettingsWindow : Window
         };
         if (cloudReason != null) SetText(ModeWarning, cloudReason);
         SetVisible(ModeWarning, s.PreferLocalRecognition && cloudReason != null);
+    }
+
+    /// <summary>
+    /// 上部の「話せます」の欄。どのタブにいても問題に気づけるように、ほかのタブに出している注意も
+    /// ここに 1 行で示し、該当する項目へ移れるようにする。
+    /// </summary>
+    private void UpdateReadyState(AppSettings s, SettingsStatus status)
+    {
+        var problems = new List<(string Text, int Tab, FrameworkElement Target)>();
+        bool ready = !status.Restarting && !status.EngineFailed && _bridge is { IsConnected: true };
+        if (ready)
+        {
+            var micError = _bridge?.LastMicError;
+            if (micError == "audio-capture")
+                problems.Add(("話せません: マイクから音声を取り込めません", VoiceTab, MicCombo));
+            else if (micError != null)
+                problems.Add(("話せません: マイクの使用が許可されていません", VoiceTab, MicCombo));
+            if (!status.HotkeyRegistered && _capturing == null)
+                problems.Add(("ホットキーが使えません（トレイメニューからは始められます）", VoiceTab, HotkeyChangeButton));
+            if (micError == null && _micMissing)
+                problems.Add(("話せますが、選んだマイクが見つからないため、既定のマイクを使います", VoiceTab, MicCombo));
+            if (s.UndoEnabled && !status.UndoHotkeyRegistered && _capturing == null)
+                problems.Add(("話せますが、取り消しのホットキーが使えません", InputTab, UndoHotkeyChangeButton));
+            if (s.PreferLocalRecognition && _bridge?.LastRecognitionMode is "downloading" or "unsupported")
+                problems.Add(("話せますが、音声はクラウドへ送られています", PrivacyTab, LocalRecognitionCheck));
+        }
+
+        var key = HotkeySpec.Display(s.Hotkey);
+        var before = ReadyText.Text;
+        SetText(ReadyText, status.Restarting ? "音声認識（Edge / Chrome）を準備しています…"
+            : status.EngineFailed ? "使えません: 音声認識（Edge / Chrome）を起動できていません"
+            : !ready ? "音声認識（Edge / Chrome）を準備しています…"
+            : problems.Count > 0 ? problems[0].Text + (problems.Count > 1 ? $"（ほか {problems.Count - 1} 件）" : "")
+            : s.HotkeyMode == HotkeyMode.PushToTalk ? $"話せます。{key} を押している間、音声入力します"
+            : $"話せます。{key} で音声入力を始めます");
+        ReadyText.Foreground = (System.Windows.Media.Brush)FindResource(
+            status.Restarting ? "SubFgBrush"
+            : status.EngineFailed || problems.Count > 0 ? "WarnBrush"
+            : ready ? "SuccessBrush" : "SubFgBrush");
+        SetVisible(RestartEngineButton, status.EngineFailed && !status.Restarting);
+        SetVisible(StatusJumpButton, problems.Count > 0);
+        if (problems.Count > 0)
+        {
+            _statusJump = (problems[0].Tab, problems[0].Target);
+            AutomationProperties.SetName(StatusJumpButton, "確認する: " + problems[0].Text);
+        }
+        if (ReadyText.Text != before) Announce(ReadyText);
+    }
+
+    // タブの並び順（XAML と合わせる）
+    private const int VoiceTab = 0;
+    private const int InputTab = 1;
+    private const int PrivacyTab = 4;
+
+    private void StatusJump_Click(object sender, RoutedEventArgs e)
+    {
+        var (tab, target) = _statusJump;
+        Tabs.SelectedIndex = tab;
+        // タブの中身が組み立てられてから、項目まで送る
+        Dispatcher.BeginInvoke(() =>
+        {
+            target.BringIntoView();
+            target.Focus();
+        }, DispatcherPriority.Loaded);
+    }
+
+    /// <summary>マイクの欄の下の注意（使えない・見つからない）。</summary>
+    private void UpdateMicWarning()
+    {
+        var text = _bridge?.LastMicError switch
+        {
+            "audio-capture" => "マイクから音声を取り込めません。マイクの接続と、Windows のサウンド設定を確認してください。",
+            "not-allowed" or "service-not-allowed" =>
+                "マイクの使用が許可されていません。Windows の設定（プライバシーとセキュリティ → マイク）と、認識用ブラウザのマイクの許可を確認してください。",
+            _ => _micMissing
+                ? "選んでいたマイクが見つかりません。つなぎ直すか、別のマイクを選んでください（それまでは Windows の既定のマイクで認識します）。"
+                : null,
+        };
+        if (text != null) SetText(MicWarning, text);
+        SetVisible(MicWarning, text != null);
     }
 
     /// <summary>内容が変わったことを読み上げソフトに知らせる（WPF は自動では知らせない）。</summary>
@@ -687,8 +770,8 @@ public partial class SettingsWindow : Window
                 }
             }
             MicCombo.SelectedIndex = index;
-            MicWarning.Text = "選んでいたマイクが見つかりません。つなぎ直すか、別のマイクを選んでください（それまでは Windows の既定のマイクで認識します）。";
-            SetVisible(MicWarning, missing);
+            _micMissing = missing;
+            UpdateMicWarning();
         }
         finally
         {
@@ -701,7 +784,10 @@ public partial class SettingsWindow : Window
         if (_initializing || _buildingMicList || MicCombo.SelectedIndex < 0) return;
         var chosen = _micChoices[MicCombo.SelectedIndex];
         if (chosen.Id == _settings.Current.MicrophoneDeviceId) return;
-        MicWarning.Visibility = Visibility.Collapsed;
+        // 選び直したので、前のマイクの注意は消す
+        _micMissing = false;
+        _bridge?.ClearMicError();
+        UpdateMicWarning();
         _settings.Update(s =>
         {
             s.MicrophoneDeviceId = chosen.Id;
@@ -714,8 +800,8 @@ public partial class SettingsWindow : Window
         if (_bridge is not { IsConnected: true })
         {
             ToastWindow.Show(_host.GetStatus().EngineFailed
-                ? "認識エンジンを起動できていません。「認識・プライバシー」のタブから再起動してください。"
-                : "認識エンジンの準備中です。数秒待ってからもう一度押してください。");
+                ? "音声認識（Edge / Chrome）を起動できていません。画面上部の「音声認識を再起動」を押してください。"
+                : "音声認識（Edge / Chrome）の準備中です。数秒待ってからもう一度押してください。");
             return;
         }
         _micRefreshRequested = true;
@@ -830,7 +916,7 @@ public partial class SettingsWindow : Window
         var answer = MessageDialog.ShowChoice(this, "設定の初期化",
             "次の項目を含め、すべての設定を初期状態に戻します。\n" +
             "・ホットキーとアプリ別の設定\n・マイクと認識言語\n・更新とログの設定\n・Windows 起動時の自動起動（オンに戻ります）\n\n" +
-            "辞書と定型文は消えません。",
+            "辞書と定型文は消えません。この操作は取り消せません。",
             MessageDialogKind.Danger, "初期状態に戻す", "バックアップを保存してから戻す", "キャンセル");
         if (answer == MessageDialogResult.Cancel) return;
         if (answer == MessageDialogResult.Secondary && !SaveBackup()) return;
@@ -881,6 +967,18 @@ public partial class SettingsWindow : Window
         else BeginCapture(box);
     }
 
+    /// <summary>「変更…」の読み上げ名に、いまのキーを入れる。入力待ちの間は「取りやめ」にする。</summary>
+    private void UpdateHotkeyButtonNames()
+    {
+        var s = _settings.Current;
+        AutomationProperties.SetName(HotkeyChangeButton, ReferenceEquals(_capturing, HotkeyBox)
+            ? "取りやめ（音声入力のホットキーの変更）"
+            : $"音声入力のホットキーを変更（現在は {HotkeySpec.Display(s.Hotkey)}）");
+        AutomationProperties.SetName(UndoHotkeyChangeButton, ReferenceEquals(_capturing, UndoHotkeyBox)
+            ? "取りやめ（取り消しのホットキーの変更）"
+            : $"取り消しのホットキーを変更（現在は {HotkeySpec.Display(s.UndoHotkey)}）");
+    }
+
     private Button ButtonFor(TextBox box) => ReferenceEquals(box, HotkeyBox) ? HotkeyChangeButton : UndoHotkeyChangeButton;
 
     private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
@@ -910,6 +1008,7 @@ public partial class SettingsWindow : Window
         _capturing = box;
         box.Text = "キーを押してください（Esc で取りやめ）";
         ButtonFor(box).Content = "取りやめ";
+        UpdateHotkeyButtonNames();
         WarningFor(box).Visibility = Visibility.Collapsed;
         _host.SetHotkeyCapture(true);
         box.Focus();
@@ -923,6 +1022,7 @@ public partial class SettingsWindow : Window
         _capturing = null;
         box.Text = HotkeySpec.Display(ReferenceEquals(box, HotkeyBox) ? _settings.Current.Hotkey : _settings.Current.UndoHotkey);
         ButtonFor(box).Content = "変更…";
+        UpdateHotkeyButtonNames();
         WarningFor(box).Visibility = Visibility.Collapsed;
         _host.SetHotkeyCapture(false);
     }
@@ -980,6 +1080,7 @@ public partial class SettingsWindow : Window
                 else s.Hotkey = spec.ToString();
             });
             box.Text = spec.ToDisplayString();
+            UpdateHotkeyButtonNames();
             warning.Visibility = Visibility.Collapsed;
         }
         else

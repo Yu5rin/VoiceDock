@@ -3,12 +3,17 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="clr-namespace:VoiceDock.UI"
         Title="VoiceDock の認識履歴"
-        Width="680" Height="580" MinWidth="520" MinHeight="400"
+        Width="680" Height="620" MinWidth="520" MinHeight="460"
         Style="{StaticResource WindowStyle}"
         WindowStartupLocation="CenterScreen"
+        Activated="Window_Activated"
         Closed="Window_Closed">
     <Window.Resources>
         <ui:OneLineConverter x:Key="OneLine"/>
+        <!-- 1 行に収まらない本文は末尾を「…」にする（全文は表の下に出す） -->
+        <Style x:Key="Ellipsis" TargetType="TextBlock">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
     </Window.Resources>
     <Grid Margin="24,20,24,18">
         <Grid.RowDefinitions>
@@ -20,17 +25,18 @@
 
         <TabControl Grid.Row="1" x:Name="Tabs">
             <!-- ================= 認識履歴 ================= -->
-            <TabItem Header="入力した文章">
+            <TabItem Header="話した文章">
                 <Grid Margin="0,14,0,0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <TextBlock Grid.Row="0" Style="{StaticResource SubText}" Margin="0,0,0,10"
-                               Text="新しい順に、最大 200 件を表示します。入力欄が無くて入らなかった文章もここに残るので、コピーして使えます。履歴は VoiceDock を終了すると消え、ファイルには保存しません。"/>
+                               Text="新しい順に最大 200 件。終了すると消え、ファイルには保存しません。"/>
 
                     <Grid Grid.Row="1">
                         <DataGrid x:Name="Grid"
@@ -44,7 +50,8 @@
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="時刻" Binding="{Binding TimeLabel}" Width="96"/>
                                 <DataGridTextColumn Header="入力先" Binding="{Binding AppLabel}" Width="120"/>
-                                <DataGridTextColumn Header="内容" Binding="{Binding Text, Converter={StaticResource OneLine}}" Width="*"/>
+                                <DataGridTextColumn Header="内容" Binding="{Binding Text, Converter={StaticResource OneLine}}" Width="*"
+                                                    ElementStyle="{StaticResource Ellipsis}"/>
                             </DataGrid.Columns>
                         </DataGrid>
                         <TextBlock x:Name="EmptyText" Style="{StaticResource SubText}"
@@ -53,19 +60,25 @@
                                    Text="まだ履歴がありません。音声入力を行うとここに表示されます。"/>
                     </Grid>
 
-                    <WrapPanel Grid.Row="2" Margin="0,10,0,0">
+                    <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="選んだ文章の全文（一部を選んでコピーできます）"/>
+                        <TextBox x:Name="DetailBox" IsReadOnly="True" Height="64" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" AutomationProperties.Name="選んだ文章の全文"/>
+                    </StackPanel>
+
+                    <WrapPanel Grid.Row="3" Margin="0,10,0,0">
                         <Button x:Name="ReinjectButton" Content="もう一度入力" Style="{StaticResource PrimaryButton}"
                                 Margin="0,0,8,4" Click="Reinject_Click"
-                                ToolTip="最後に音声入力したアプリに切り替えて入力します（行のダブルクリックでも入力できます）"/>
+                                ToolTip="最後に音声入力したアプリに切り替えて入力します"/>
                         <Button x:Name="CopyButton" Content="コピー" Margin="0,0,8,4" Click="Copy_Click"
-                                ToolTip="Ctrl+C でもコピーできます"/>
+                                ToolTip="行のダブルクリック、Enter、Ctrl+C でもコピーできます"/>
                         <Button x:Name="RegisterButton" Content="辞書に登録…" Margin="0,0,8,4" Click="Register_Click"
                                 ToolTip="この文章を読みの欄に入れた状態で、辞書を開きます"/>
                         <Button x:Name="ClearButton" Content="履歴をすべて消す…" Margin="0,0,8,4" Click="Clear_Click"
                                 Style="{StaticResource DangerButton}"
                                 ToolTip="認識履歴と、よく取り消す文章の集計をすべて消します"/>
                     </WrapPanel>
-                    <TextBlock Grid.Row="3" x:Name="TargetText" Style="{StaticResource SubText}" Margin="0,4,0,0"/>
+                    <TextBlock Grid.Row="4" x:Name="TargetText" Style="{StaticResource SubText}" Margin="0,4,0,0"/>
                 </Grid>
             </TabItem>
 
@@ -76,10 +89,11 @@
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
                     <TextBlock Grid.Row="0" Style="{StaticResource SubText}" Margin="0,0,0,10"
-                               Text="音声入力の後に取り消した文章を、回数の多い順に表示します。何度も取り消している文章には、誤って認識されやすい言葉が含まれているかもしれません。［辞書に登録］で、その部分だけを残して正しい表記を登録してください。集計は VoiceDock を終了すると消えます。"/>
+                               Text="回数の多い順。誤認識される言葉は辞書に登録できます（終了で消えます）。"/>
 
                     <Grid Grid.Row="1">
                         <DataGrid x:Name="UndoneGrid"
@@ -92,8 +106,9 @@
                                   Background="{StaticResource PanelBrush}">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="回数" Binding="{Binding Count}" Width="56"/>
-                                <DataGridTextColumn Header="最後に取り消した時刻" Binding="{Binding LastTime, StringFormat=HH:mm:ss}" Width="140"/>
-                                <DataGridTextColumn Header="内容" Binding="{Binding Text, Converter={StaticResource OneLine}}" Width="*"/>
+                                <DataGridTextColumn Header="最後に取り消した時刻" Binding="{Binding TimeLabel}" Width="140"/>
+                                <DataGridTextColumn Header="内容" Binding="{Binding Text, Converter={StaticResource OneLine}}" Width="*"
+                                                    ElementStyle="{StaticResource Ellipsis}"/>
                             </DataGrid.Columns>
                         </DataGrid>
                         <TextBlock x:Name="UndoneEmptyText" Style="{StaticResource SubText}"
@@ -102,12 +117,18 @@
                                    Text="まだ取り消した文章はありません。&#10;「とりけし」「戻して」と話すか、ホットキーで取り消すと、ここに集計されます。"/>
                     </Grid>
 
-                    <WrapPanel Grid.Row="2" Margin="0,10,0,0">
+                    <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                        <TextBlock Style="{StaticResource FieldLabel}" Text="選んだ文章の全文（一部を選んでコピーできます）"/>
+                        <TextBox x:Name="UndoneDetailBox" IsReadOnly="True" Height="64" TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto" AutomationProperties.Name="選んだ文章の全文"/>
+                    </StackPanel>
+
+                    <WrapPanel Grid.Row="3" Margin="0,10,0,0">
                         <Button x:Name="UndoneRegisterButton" Content="辞書に登録…" Style="{StaticResource PrimaryButton}"
                                 Margin="0,0,8,4" Click="UndoneRegister_Click"
                                 ToolTip="この文章を読みの欄に入れた状態で、辞書を開きます（行のダブルクリックでも開けます）"/>
                         <Button x:Name="UndoneCopyButton" Content="コピー" Margin="0,0,8,4" Click="UndoneCopy_Click"
-                                ToolTip="Ctrl+C でもコピーできます"/>
+                                ToolTip="Enter、Ctrl+C でもコピーできます"/>
                     </WrapPanel>
                 </Grid>
             </TabItem>

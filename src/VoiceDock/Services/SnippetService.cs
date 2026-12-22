@@ -100,7 +100,8 @@ public sealed class SnippetService
         return list;
     }
 
-    public void Replace(IEnumerable<SnippetEntry> entries)
+    /// <summary>内容を置き換えて保存する。保存できなかった場合は false（内容は画面を開いている間だけ残る）。</summary>
+    public bool Replace(IEnumerable<SnippetEntry> entries)
     {
         entries = Sanitize(entries);
         lock (_sync)
@@ -109,7 +110,7 @@ public sealed class SnippetService
                 .Where(e => !string.IsNullOrWhiteSpace(e.Phrase) && !string.IsNullOrWhiteSpace(e.Expansion))
                 .Select(e => new SnippetEntry { Phrase = e.Phrase.Trim(), Expansion = e.Expansion })
                 .ToList();
-            Save();
+            return Save();
         }
     }
 
@@ -134,22 +135,24 @@ public sealed class SnippetService
         return null;
     }
 
-    private void Save()
+    private bool Save()
     {
         if (_loadFailed)
         {
             _log.Warn("定型文の読み込みに失敗しているため、保存を見送りました");
-            return;
+            return false;
         }
         try
         {
             AppPaths.EnsureDirectories();
             SafeFile.WriteAllText(AppPaths.SnippetsFile, JsonSerializer.Serialize(_entries, JsonOptions));
+            return true;
         }
         catch (Exception ex)
         {
             _log.Error($"定型文ファイルの保存に失敗しました: {ex.Message}");
             SaveFailed?.Invoke(UserMessage.Describe(ex));
+            return false;
         }
     }
 
@@ -166,22 +169,38 @@ public sealed class SnippetService
         _log.Info($"定型文を CSV にエクスポートしました: {path}");
     }
 
-    /// <summary>CSV からインポートして定型文全体を置き換える。戻り値は取り込んだ件数。</summary>
-    public int ImportCsv(string path)
+    /// <summary>
+    /// CSV を調べて、取り込める項目を返す（定型文はまだ変えない）。
+    /// 辞書の CSV など別の形式や、取り込める行が 1 つも無いファイルは <see cref="InvalidDataException"/>。
+    /// </summary>
+    public ParsedTable<SnippetEntry> ReadCsv(string path)
     {
-        var rows = Csv.Read(path, 2, h => h[0] == CsvHeaderPhrase && h[1] == CsvHeaderExpansion);
-        var entries = rows
-            .Select(r => new SnippetEntry
-            {
-                Phrase = r[0].Trim(),
-                // Excel は改行を CRLF で書くことがあるため、LF にそろえる
-                Expansion = r[1].Replace("\r\n", "\n").Replace('\r', '\n'),
-            })
-            .ToList();
-        Replace(entries);
-        _log.Info($"定型文を CSV からインポートしました: {path} ({entries.Count} 件)");
-        return entries.Count;
+        var rows = Csv.ReadRows(path);
+        if (rows.Count > 0 && DictionaryService.IsCsvHeader(rows[0]))
+            throw new InvalidDataException("これは辞書の CSV です。辞書の画面で読み込んでください。");
+        if (rows.Any(r => r.Skip(2).Any(c => c.Trim().Length > 0)))
+            throw new InvalidDataException("列の数が定型文の CSV と合いません（話す言葉、入力する本文 の 2 列です）。");
+
+        var entries = new List<SnippetEntry>();
+        int skipped = 0;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (i == 0 && IsCsvHeader(rows[i])) continue;
+            var phrase = rows[i].ElementAtOrDefault(0)?.Trim() ?? "";
+            // Excel は改行を CRLF で書くことがあるため、LF にそろえる
+            var expansion = (rows[i].ElementAtOrDefault(1) ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+            if (phrase.Length == 0 || expansion.Trim().Length == 0) skipped++;
+            else entries.Add(new SnippetEntry { Phrase = phrase, Expansion = expansion });
+        }
+        if (entries.Count == 0)
+            throw new InvalidDataException("読み込める項目がありません（話す言葉と本文の 2 列がそろった行が必要です）。");
+        return new ParsedTable<SnippetEntry>(entries, skipped);
     }
+
+    /// <summary>定型文の CSV の見出し行か。</summary>
+    internal static bool IsCsvHeader(IReadOnlyList<string> row) =>
+        (row.ElementAtOrDefault(0)?.Trim() ?? "") is CsvHeaderPhrase or "話す言葉" &&
+        (row.ElementAtOrDefault(1)?.Trim() ?? "") == CsvHeaderExpansion;
 
     /// <summary>
     /// バックアップから復元する。読み込みに失敗していた場合も、

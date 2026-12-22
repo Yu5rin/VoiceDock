@@ -23,12 +23,24 @@ public sealed class TrayIconController : IDisposable
     private readonly ToolStripMenuItem _updateAvailableItem;
     private readonly ToolStripSeparator _updateAvailableSeparator;
     private readonly ToolStripMenuItem _languageItem;
-    private readonly Font _menuFont = new("Yu Gothic UI", 9f);
-    private readonly Font _menuFontBold = new("Yu Gothic UI", 9f, FontStyle.Bold);
+    private readonly ToolStripMenuItem _toastActionItem;
+    private readonly ToolStripMenuItem _toastCloseItem;
+    // Windows の「テキストのサイズ」に合わせた大きさにする
+    private readonly Font _menuFont = new("Yu Gothic UI", (float)(9 * WindowBehavior.TextScale()));
+    private readonly Font _menuFontBold = new("Yu Gothic UI", (float)(9 * WindowBehavior.TextScale()), FontStyle.Bold);
+    private readonly ContextMenuStrip _menu;
+    /// <summary>左クリックとダブルクリックを区別するための待ち時間。</summary>
+    private readonly System.Windows.Forms.Timer _clickTimer = new() { Interval = SystemInformation.DoubleClickTime };
     private bool _listening;
-    private TrayState _state = TrayState.Idle;
+    private TrayState _state = TrayState.Preparing;
 
-    public event Action? RecordToggleRequested;
+    /// <summary>メニューなどを開く前に使っていたウィンドウ（メニューから開始したときの入力先）。</summary>
+    private IntPtr _lastAppWindow;
+    private readonly WinEventDelegate _foregroundHandler;
+    private readonly IntPtr _foregroundHook;
+
+    /// <summary>メニューから開始/停止を選んだ。引数は、直前まで使っていたウィンドウ。</summary>
+    public event Action<IntPtr>? RecordToggleRequested;
     public event Action? UndoRequested;
     public event Action? RegisterLastToDictionaryRequested;
     public event Action? HistoryRequested;
@@ -50,10 +62,12 @@ public sealed class TrayIconController : IDisposable
     public Func<bool>? CanStart { get; set; }
     public Func<bool>? CanUndo { get; set; }
     public Func<bool>? HasHistory { get; set; }
+    /// <summary>認識エンジンを起動できていないか（開始できない理由を項目名に出すため）。</summary>
+    public Func<bool>? EngineFailed { get; set; }
 
     public TrayIconController()
     {
-        var menu = new ContextMenuStrip
+        var menu = _menu = new ContextMenuStrip
         {
             Renderer = new DarkMenuRenderer(),
             ShowImageMargin = false,
@@ -68,7 +82,7 @@ public sealed class TrayIconController : IDisposable
         menu.Items.Add(_updateAvailableItem);
         menu.Items.Add(_updateAvailableSeparator);
 
-        _recordItem = CreateItem("音声入力を開始", () => RecordToggleRequested?.Invoke());
+        _recordItem = CreateItem("音声入力を開始", () => RecordToggleRequested?.Invoke(_lastAppWindow));
         _recordItem.Font = _menuFontBold;
         menu.Items.Add(_recordItem);
         _undoItem = CreateItem("直前の入力を取り消す", () => UndoRequested?.Invoke());
@@ -86,7 +100,17 @@ public sealed class TrayIconController : IDisposable
             _languageItem.DropDownItems.Add(item);
         }
         ApplyDarkTheme(_languageItem);
+        // 選んでいる言語の印を出す場所を確保する
+        ((ToolStripDropDownMenu)_languageItem.DropDown).ShowCheckMargin = true;
         menu.Items.Add(_languageItem);
+
+        // 通知はフォーカスを受けないため、キーボードではここから操作する（出ているときだけ表示）
+        _toastActionItem = CreateItem("いちばん新しい通知の操作を実行", ToastWindow.RunLatestAction);
+        _toastActionItem.Visible = false;
+        menu.Items.Add(_toastActionItem);
+        _toastCloseItem = CreateItem("通知をすべて閉じる", ToastWindow.CloseAll);
+        _toastCloseItem.Visible = false;
+        menu.Items.Add(_toastCloseItem);
 
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(CreateItem("辞書…", () => DictionaryRequested?.Invoke()));
@@ -125,12 +149,35 @@ public sealed class TrayIconController : IDisposable
 
         _notifyIcon = new NotifyIcon
         {
-            Icon = IconFactory.Get(TrayState.Idle),
+            Icon = IconFactory.Get(TrayState.Preparing),
             Text = "VoiceDock - 準備中…",
             Visible = true,
             ContextMenuStrip = menu,
         };
-        _notifyIcon.DoubleClick += (_, _) => SettingsRequested?.Invoke();
+        // 左クリックでも同じメニューを開く。ダブルクリック（設定を開く）と区別するため、少し待ってから開く
+        _clickTimer.Tick += (_, _) =>
+        {
+            _clickTimer.Stop();
+            ShowMenu();
+        };
+        _notifyIcon.MouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _clickTimer.Stop();
+            _clickTimer.Start();
+        };
+        _notifyIcon.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _clickTimer.Stop();
+            SettingsRequested?.Invoke();
+        };
+
+        // メニューを開くと前面がタスクバーに移るため、それまで使っていたウィンドウを覚えておく
+        _foregroundHandler = (_, _, hwnd, _, _, _, _) => RememberAppWindow(hwnd);
+        _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
+            _foregroundHandler, 0, 0, WINEVENT_OUTOFCONTEXT);
+        RememberAppWindow(GetForegroundWindow());
 
         // Windows の配色（タスクバーの明暗）を変えたら、アイコンを描き直す
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -141,6 +188,54 @@ public sealed class TrayIconController : IDisposable
         if (e.Category != Microsoft.Win32.UserPreferenceCategory.General) return;
         try { _notifyIcon.Icon = IconFactory.Get(_state); } catch { /* 描き直せなくても動作に影響しない */ }
     }
+
+    private void ShowMenu()
+    {
+        // NotifyIcon は右クリックでしかメニューを出さないため、同じ出し方（外側を押すと閉じる）を呼び出す
+        var show = typeof(NotifyIcon).GetMethod("ShowContextMenu",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        if (show != null) show.Invoke(_notifyIcon, null);
+        else _menu.Show(Cursor.Position);
+    }
+
+    /// <summary>タスクバー・通知領域・デスクトップ・このメニュー以外のウィンドウを覚える。</summary>
+    private void RememberAppWindow(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd)) return;
+        var name = new System.Text.StringBuilder(128);
+        GetClassName(hwnd, name, name.Capacity);
+        var cls = name.ToString();
+        if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "NotifyIconOverflowWindow"
+            or "TopLevelWindowForOverflowXamlIsland" or "Progman" or "WorkerW") return;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        if (pid == (uint)Environment.ProcessId && cls.StartsWith("WindowsForms", StringComparison.Ordinal)) return;
+        _lastAppWindow = hwnd;
+    }
+
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
+    private delegate void WinEventDelegate(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild,
+        uint thread, uint time);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventDelegate callback,
+        uint processId, uint threadId, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hook);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder name, int maxCount);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     private static ToolStripMenuItem CreateItem(string text, Action onClick)
     {
@@ -162,7 +257,15 @@ public sealed class TrayIconController : IDisposable
         try
         {
             // 止めるのはいつでもできる。始めるのは認識エンジンの準備ができてから
-            _recordItem.Enabled = _listening || (CanStart?.Invoke() ?? true);
+            bool canStart = CanStart?.Invoke() ?? true;
+            _recordItem.Enabled = _listening || canStart;
+            // 押せないときは、理由を項目名で示す
+            _recordItem.Text = _listening ? "音声入力を停止"
+                : canStart ? "音声入力を開始"
+                : EngineFailed?.Invoke() == true ? "音声入力を開始（使えません）"
+                : "音声入力を開始（準備中…）";
+            _toastActionItem.Visible = ToastWindow.HasAction;
+            _toastCloseItem.Visible = ToastWindow.HasVisible;
             _undoItem.Enabled = CanUndo?.Invoke() ?? true;
             _registerItem.Enabled = HasHistory?.Invoke() ?? true;
         }
@@ -186,17 +289,14 @@ public sealed class TrayIconController : IDisposable
         _undoItem.ShortcutKeyDisplayString = undo ?? "";
     }
 
-    /// <summary>
-    /// 選択中の認識言語をメニューに反映する。
-    /// チェックマークは暗い背景で見えにくいため、項目名の先頭に印を付けて示す。
-    /// </summary>
+    /// <summary>選択中の認識言語をメニューに反映する。印は暗い背景で見えるように自前で描く。</summary>
     public void SetLanguage(string code)
     {
         _languageItem.Text = $"認識言語: {RecognitionLanguages.LabelOf(code)}";
         foreach (ToolStripMenuItem item in _languageItem.DropDownItems)
         {
-            var label = RecognitionLanguages.LabelOf((string)item.Tag!);
-            item.Text = (string)item.Tag! == code ? $"✓  {label}" : $"     {label}";
+            item.Text = RecognitionLanguages.LabelOf((string)item.Tag!);
+            item.Checked = (string)item.Tag! == code;
         }
     }
 
@@ -210,23 +310,26 @@ public sealed class TrayIconController : IDisposable
         _updateAvailableSeparator.Visible = available;
     }
 
-    public void SetState(TrayState state, string? tooltip = null)
+    public void SetState(TrayState state)
     {
+        // 監視から何度も呼ばれるため、変わらないときは何もしない
+        if (state == _state) return;
         _state = state;
         _notifyIcon.Icon = IconFactory.Get(state);
-        var text = tooltip ?? state switch
+        _notifyIcon.Text = state switch
         {
             TrayState.Recording => "VoiceDock - 音声入力中",
             TrayState.Error => "VoiceDock - エラー（右クリック → トラブル解決）",
+            TrayState.Preparing => "VoiceDock - 準備中…",
             _ => "VoiceDock - 待機中",
         };
-        // NotifyIcon.Text は 63 文字制限
-        _notifyIcon.Text = text.Length > 63 ? text[..63] : text;
     }
 
     public void Dispose()
     {
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
+        _clickTimer.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menuFont.Dispose();
@@ -245,6 +348,20 @@ public sealed class TrayIconController : IDisposable
         {
             e.TextColor = e.Item.Enabled ? Fg : DisabledFg;
             base.OnRenderItemText(e);
+        }
+
+        /// <summary>選択中の印。標準の描画は暗い背景で見えないため、明るい線で描く。</summary>
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var r = e.ImageRectangle;
+            using var pen = new Pen(Fg, Math.Max(1.5f, r.Width / 9f));
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            e.Graphics.DrawLines(pen, new[]
+            {
+                new PointF(r.Left + r.Width * 0.2f, r.Top + r.Height * 0.52f),
+                new PointF(r.Left + r.Width * 0.42f, r.Top + r.Height * 0.74f),
+                new PointF(r.Left + r.Width * 0.82f, r.Top + r.Height * 0.3f),
+            });
         }
 
         /// <summary>サブメニューの矢印。標準の色は黒で、暗い背景では見えない。</summary>
@@ -278,7 +395,8 @@ public sealed class TrayIconController : IDisposable
         public override Color MenuItemPressedGradientBegin => Hover;
         public override Color MenuItemPressedGradientMiddle => Hover;
         public override Color MenuItemPressedGradientEnd => Hover;
-        public override Color MenuItemBorder => Hover;
+        // キーボードで選んでいる位置が分かるよう、輪郭は Guide Blue にする
+        public override Color MenuItemBorder => Color.FromArgb(106, 165, 255);
         public override Color MenuBorder => Border;
         public override Color SeparatorDark => Border;
         public override Color SeparatorLight => Border;

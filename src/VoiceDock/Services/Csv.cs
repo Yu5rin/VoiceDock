@@ -4,6 +4,12 @@ using System.Text;
 namespace VoiceDock.Services;
 
 /// <summary>
+/// CSV や貼り付けの内容を調べた結果。<paramref name="Entries"/> は取り込める項目、
+/// <paramref name="Skipped"/> は必要な列がそろわずに飛ばした行の数（見出し行は数えない）。
+/// </summary>
+public sealed record ParsedTable<T>(IReadOnlyList<T> Entries, int Skipped);
+
+/// <summary>
 /// 辞書・定型文の CSV 入出力に使う最小限の読み書き。
 /// Excel で開いて編集できるよう、UTF-8（BOM 付き）で書き出し、
 /// 引用符で囲んだセル内の改行・カンマ・引用符に対応する。
@@ -19,22 +25,14 @@ internal static class Csv
         File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 
-    /// <summary>
-    /// CSV ファイルを読み、各行を <paramref name="columns"/> 列にそろえて返す（足りない列は空文字）。
-    /// <paramref name="isHeader"/> が true を返す行（見出し）と、すべて空の行は読み飛ばす。
-    /// </summary>
-    public static List<string[]> Read(string path, int columns, Func<string[], bool> isHeader)
+    /// <summary>CSV ファイルを読み、すべて空の行を除いた行の一覧を返す。</summary>
+    public static List<List<string>> ReadRows(string path)
     {
         var text = ReadText(path);
-        var result = new List<string[]>();
-        foreach (var row in Parse(text))
-        {
-            var cells = Enumerable.Range(0, columns).Select(i => row.ElementAtOrDefault(i) ?? "").ToArray();
-            if (cells.All(c => c.Trim().Length == 0)) continue;
-            if (isHeader(cells.Select(c => c.Trim()).ToArray())) continue;
-            result.Add(cells);
-        }
-        return result;
+        // 文字でないファイル（Excel のブックなど）は、化けた内容を取り込まないように断る
+        if (text.Contains('\0'))
+            throw new InvalidDataException("CSV ファイルではありません。Excel からは「CSV」の形式で保存してください。");
+        return Parse(text).Where(row => row.Any(c => c.Trim().Length > 0)).ToList();
     }
 
     /// <summary>

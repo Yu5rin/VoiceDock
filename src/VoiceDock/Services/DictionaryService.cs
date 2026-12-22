@@ -99,7 +99,8 @@ public sealed class DictionaryService
         return list;
     }
 
-    public void Replace(IEnumerable<DictionaryEntry> entries)
+    /// <summary>内容を置き換えて保存する。保存できなかった場合は false（内容は画面を開いている間だけ残る）。</summary>
+    public bool Replace(IEnumerable<DictionaryEntry> entries)
     {
         entries = Sanitize(entries);
         lock (_sync)
@@ -127,27 +128,29 @@ public sealed class DictionaryService
                 })
                 .ToList();
             _usageDirty = false;
-            Save();
+            return Save();
         }
     }
 
-    private void Save()
+    private bool Save()
     {
         // 読み込みに失敗した状態で保存すると、壊れたファイルを空の内容で確定させてしまう
         if (_loadFailed)
         {
             _log.Warn("辞書の読み込みに失敗しているため、保存を見送りました");
-            return;
+            return false;
         }
         try
         {
             AppPaths.EnsureDirectories();
             SafeFile.WriteAllText(AppPaths.DictionaryFile, JsonSerializer.Serialize(_entries, JsonOptions));
+            return true;
         }
         catch (Exception ex)
         {
             _log.Error($"辞書ファイルの保存に失敗しました: {ex.Message}");
             SaveFailed?.Invoke(UserMessage.Describe(ex));
+            return false;
         }
     }
 
@@ -259,19 +262,58 @@ public sealed class DictionaryService
     }
 
     /// <summary>
-    /// CSV からインポートして辞書全体を置き換える。戻り値は取り込んだ件数。
+    /// CSV を調べて、取り込める項目を返す（辞書はまだ変えない）。
+    /// 定型文の CSV など別の形式や、取り込める行が 1 つも無いファイルは <see cref="InvalidDataException"/>。
     /// 3 列目（一致のしかた）が無い以前の形式の CSV も読める。
     /// </summary>
-    public int ImportCsv(string path)
+    public ParsedTable<DictionaryEntry> ReadCsv(string path)
     {
-        var rows = Csv.Read(path, 3, h =>
-            (h[0] == CsvHeaderWrong && h[1] == CsvHeaderCorrect) || (h[0] == "誤認識語" && h[1] == "正しい語"));
-        var entries = rows
-            .Select(r => new DictionaryEntry { Wrong = r[0].Trim(), Correct = r[1].Trim(), WholeOnly = ParseWholeOnly(r[2]) })
-            .ToList();
-        Replace(entries);
-        _log.Info($"辞書を CSV からインポートしました: {path} ({entries.Count} 件)");
-        return entries.Count;
+        var rows = Csv.ReadRows(path);
+        if (rows.Count > 0 && SnippetService.IsCsvHeader(rows[0]))
+            throw new InvalidDataException("これは定型文の CSV です。定型文の画面で読み込んでください。");
+        if (rows.Any(r => r.Skip(3).Any(c => c.Trim().Length > 0)))
+            throw new InvalidDataException("列の数が辞書の CSV と合いません（読み、出したい表記、一致のしかた の 3 列までです）。");
+
+        var table = ParseRows(rows);
+        if (table.Entries.Count == 0)
+            throw new InvalidDataException("読み込める項目がありません（読みと表記の 2 列がそろった行が必要です）。");
+        return table;
+    }
+
+    /// <summary>Excel のセル範囲をコピーした、タブ区切りの文字を調べる。</summary>
+    public static ParsedTable<DictionaryEntry> ParsePaste(string text) =>
+        ParseRows(text.Split('\n')
+            .Select(line => line.TrimEnd('\r').Split('\t').ToList())
+            .Where(cells => cells.Any(c => c.Trim().Length > 0))
+            .ToList());
+
+    /// <summary>辞書の CSV や表の、見出し行か。</summary>
+    internal static bool IsCsvHeader(IReadOnlyList<string> row) =>
+        (row.ElementAtOrDefault(0)?.Trim() ?? "") is CsvHeaderWrong or "誤認識語" or "読み" or "読み・誤って認識される言葉" &&
+        (row.ElementAtOrDefault(1)?.Trim() ?? "") is CsvHeaderCorrect or "正しい語" or "表記";
+
+    private static ParsedTable<DictionaryEntry> ParseRows(IReadOnlyList<List<string>> rows)
+    {
+        var entries = new List<DictionaryEntry>();
+        int skipped = 0;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var wrong = rows[i].ElementAtOrDefault(0)?.Trim() ?? "";
+            var correct = rows[i].ElementAtOrDefault(1)?.Trim() ?? "";
+            if (i == 0 && IsCsvHeader(rows[i])) continue;
+            if (wrong.Length == 0 || correct.Length == 0)
+            {
+                skipped++;
+                continue;
+            }
+            entries.Add(new DictionaryEntry
+            {
+                Wrong = wrong,
+                Correct = correct,
+                WholeOnly = ParseWholeOnly(rows[i].ElementAtOrDefault(2)),
+            });
+        }
+        return new ParsedTable<DictionaryEntry>(entries, skipped);
     }
 
     /// <summary>

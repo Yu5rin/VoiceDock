@@ -57,17 +57,7 @@ public static class WindowBehavior
     /// </summary>
     private static void ApplyTextScale(Window window)
     {
-        double scale = 1;
-        try
-        {
-            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility");
-            if (key?.GetValue("TextScaleFactor") is int percent)
-                scale = Math.Clamp(percent, 100, 225) / 100.0;
-        }
-        catch
-        {
-            // 読めなければ等倍のまま
-        }
+        double scale = TextScale();
         if (scale <= 1 || window.Content is not FrameworkElement content) return;
 
         content.LayoutTransform = new ScaleTransform(scale, scale);
@@ -77,6 +67,22 @@ public static class WindowBehavior
         window.MinHeight = Math.Min(window.MinHeight * scale, maxHeight);
         window.Width = Math.Min(window.Width * scale, maxWidth);
         window.Height = Math.Min(window.Height * scale, maxHeight);
+    }
+
+    /// <summary>Windows の「テキストのサイズ」の倍率（1〜2.25）。読めなければ 1。</summary>
+    internal static double TextScale()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility");
+            if (key?.GetValue("TextScaleFactor") is int percent)
+                return Math.Clamp(percent, 100, 225) / 100.0;
+        }
+        catch
+        {
+            // 読めなければ等倍のまま
+        }
+        return 1;
     }
 
     private static void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)

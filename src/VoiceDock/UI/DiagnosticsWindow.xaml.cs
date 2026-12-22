@@ -1,5 +1,6 @@
 using System.Text;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -24,6 +25,18 @@ public partial class DiagnosticsWindow : Window
     private readonly HotkeyManager? _hotkey;
     private readonly RecordingController _controller;
     private readonly Action _showLog;
+    private readonly Action _openMicSettings;
+    private readonly Action<string> _openAppRules;
+
+    /// <summary>直近に調べた入力先のアプリ（「アプリ別の設定」を開くときに使う）。</summary>
+    private string _lastApp = "";
+
+    /// <summary>残り秒数を、入力先の上にも見えるように出す小さな表示。</summary>
+    private CountdownWindow? _countdownWindow;
+
+    /// <summary>カウントダウンを動かしたボタンと、元の表示（中止に変えるため）。</summary>
+    private Button? _runningButton;
+    private object? _runningContent;
 
     /// <summary>「結果をコピー」で書き出す内容（区分ごと）。</summary>
     private readonly StringBuilder _statusReport = new();
@@ -33,7 +46,8 @@ public partial class DiagnosticsWindow : Window
     private DispatcherTimer? _countdown;
 
     public DiagnosticsWindow(SettingsService settings, SpeechBridgeServer? bridge, BrowserLauncher? browser,
-        HotkeyManager? hotkey, RecordingController controller, Action showLog)
+        HotkeyManager? hotkey, RecordingController controller, Action showLog,
+        Action openMicSettings, Action<string> openAppRules)
     {
         InitializeComponent();
         WindowBehavior.Attach(this, "Diagnostics", closeOnEscape: false);   // Esc は「閉じる」ボタン（IsCancel）が受ける
@@ -45,6 +59,8 @@ public partial class DiagnosticsWindow : Window
         _hotkey = hotkey;
         _controller = controller;
         _showLog = showLog;
+        _openMicSettings = openMicSettings;
+        _openAppRules = openAppRules;
         RefreshStatus();
     }
 
@@ -55,77 +71,141 @@ public partial class DiagnosticsWindow : Window
     private void RefreshStatus()
     {
         var s = _settings.Current;
-        StatusPanel.Children.Clear();
+        ProblemPanel.Children.Clear();
+        DetailPanel.Children.Clear();
         _statusReport.Clear();
 
-        AddRow(StatusPanel, _statusReport, "バージョン", $"v{UpdateService.CurrentVersion}", null);
-        AddRow(StatusPanel, _statusReport, "保存先",
+        AddStatus("バージョン", $"v{UpdateService.CurrentVersion}", null);
+        AddStatus("保存先",
             AppPaths.Root + (AppPaths.IsPortable ? "" : "（exe の場所に書き込めないため、こちらに保存しています）"), null);
 
         bool connected = _bridge?.IsConnected == true;
-        AddRow(StatusPanel, _statusReport, "認識エンジン",
+        AddStatus("認識エンジン",
             connected ? "つながっています" : "つながっていません（起動直後なら数秒待って［最新の状態にする］。続くときは、トレイメニューの「トラブル解決 → 認識エンジンを再起動」）",
             connected);
-        AddRow(StatusPanel, _statusReport, "認識用ブラウザ", _browser?.LaunchedBrowserName ?? "起動していません",
+        AddStatus("認識用ブラウザ", _browser?.LaunchedBrowserName ?? "起動していません",
             _browser?.LaunchedBrowserName != null ? null : false);
 
+        if (_bridge?.LastRecognitionError is { } error)
+            AddStatus("直近の認識エラー", $"{RecognitionErrorLabel(error.Detail)}（{error.At:H:mm}）", false);
+
         var mic = _bridge?.CurrentMicrophone;
-        AddRow(StatusPanel, _statusReport, "最後に使ったマイク",
+        AddStatus("最後に使ったマイク",
             mic ?? "まだ分かりません（音声入力を一度行うと表示されます）", null);
 
-        AddRow(StatusPanel, _statusReport, "設定で選んだマイク",
+        AddStatus("設定で選んだマイク",
             s.MicrophoneDeviceId.Length > 0 ? s.MicrophoneLabel : "Windows の既定のマイク", null);
-        AddRow(StatusPanel, _statusReport, "認識言語",
+        AddStatus("認識言語",
             RecognitionLanguages.LabelOf(s.RecognitionLanguage) + (s.PreferLocalRecognition ? "（できるだけ、この PC の中で認識）" : ""), null);
 
         var mode = s.HotkeyMode == HotkeyMode.PushToTalk ? "押している間だけ" : "押すたびに開始・停止";
         bool recordOk = _hotkey?.IsRecordRegistered == true;
-        AddRow(StatusPanel, _statusReport, "音声入力のホットキー",
+        AddStatus("音声入力のホットキー",
             $"{HotkeySpec.Display(s.Hotkey)}（{mode}）— " + (recordOk ? "使えます" : "他のアプリが使っているため、登録できていません。設定で別のキーにしてください"),
             recordOk);
 
         if (s.UndoEnabled)
         {
             bool undoOk = _hotkey?.IsUndoRegistered == true;
-            AddRow(StatusPanel, _statusReport, "取り消しのホットキー",
+            AddStatus("取り消しのホットキー",
                 $"{HotkeySpec.Display(s.UndoHotkey)} — " + (undoOk ? "使えます" : "他のアプリが使っているため、登録できていません。設定で別のキーにしてください"), undoOk);
         }
         else
         {
-            AddRow(StatusPanel, _statusReport, "取り消しのホットキー", "取り消しはオフにしています", null);
+            AddStatus("取り消しのホットキー", "取り消しはオフにしています", null);
         }
 
-        AddRow(StatusPanel, _statusReport, "文字の入れ方", MethodLabel(s.InputMethod), null);
-        AddRow(StatusPanel, _statusReport, "改行のキー", NewlineLabel(s.NewlineMode), null);
+        AddStatus("文字の入れ方", MethodLabel(s.InputMethod), null);
+        AddStatus("改行のキー", NewlineLabel(s.NewlineMode), null);
         int appRules = s.AppInputMethods.Keys.Concat(s.AppNewlineModes.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-        AddRow(StatusPanel, _statusReport, "アプリ別の設定", appRules == 0 ? "なし" : $"{appRules} 件", null);
-        AddRow(StatusPanel, _statusReport, "音声入力", _controller.IsListening ? "入力中" : "停止中", null);
+        AddStatus("アプリ別の設定", appRules == 0 ? "なし" : $"{appRules} 件", null);
+        AddStatus("音声入力", _controller.IsListening ? "入力中" : "停止中", null);
+
+        int problems = ProblemPanel.Children.Count;
+        ProblemSummary.Text = problems > 0 ? $"問題: {problems} 件" : "VoiceDock の状態に、問題は見つかりません。";
+        ProblemSummary.Foreground = (Brush)FindResource(problems > 0 ? "WarnBrush" : "FgBrush");
+    }
+
+    /// <summary>⚠ の項目は先頭にまとめ、ほかは畳んだ中に並べる。</summary>
+    private void AddStatus(string label, string value, bool? ok) =>
+        AddRow(ok == false ? ProblemPanel : DetailPanel, _statusReport, label, value, ok);
+
+    private static string RecognitionErrorLabel(string detail) => detail switch
+    {
+        "not-allowed" or "service-not-allowed" => "マイクの使用が許可されていません。Windows のマイク設定を確認してください",
+        "audio-capture" => "マイクから音を取り込めません。接続と、選んでいるマイクを確認してください",
+        "network" => "認識サービスと通信できません。ネットワークの接続を確認してください",
+        "language-not-supported" => "選んだ認識言語に対応していません。設定で認識言語を変えてください",
+        "speech-unsupported" => "認識用ブラウザが音声認識に対応していません。Edge か Chrome を使ってください",
+        _ => "認識に失敗しました。詳しくはログを確認してください",
+    };
+
+    private void MicSettings_Click(object sender, RoutedEventArgs e) => _openMicSettings();
+
+    private void WindowsMic_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:privacy-microphone")
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            ToastWindow.Show($"Windows の設定を開けませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+        }
     }
 
     // ───────────── 入力先のアプリ ─────────────
 
     private void Probe_Click(object sender, RoutedEventArgs e) =>
-        StartCountdown(ProbeCountdown, "秒後に調べます。調べたいアプリの入力欄をクリックしてください", Probe);
+        StartCountdown(ProbeButton, ProbeCountdown, "調べたいアプリの入力欄をクリックしてください", () =>
+        {
+            Probe();
+            BringBack();
+        });
 
-    private void Probe()
+    /// <summary>前面のアプリを調べて表示する。戻り値は、管理者権限のため入力できないアプリかどうか。</summary>
+    private bool Probe()
     {
         var s = _settings.Current;
         ProbePanel.Children.Clear();
         _probeReport.Clear();
+        _lastApp = "";
+        ProbeRuleButton.Visibility = Visibility.Collapsed;
+        TestRuleButton.Visibility = Visibility.Collapsed;
 
         if (IsSelfForeground())
         {
             AddRow(ProbePanel, _probeReport, "前面のアプリ",
                 "この画面が前面のままでした。ボタンを押した後、5 秒以内に調べたいアプリの入力欄をクリックしてください。", false);
-            return;
+            return false;
         }
 
         var app = TextInjector.GetForegroundProcessName();
-        AddRow(ProbePanel, _probeReport, "前面のアプリ", app.Length > 0 ? app : "取得できませんでした", app.Length > 0 ? null : false);
+        var target = ForegroundAppInfo.Inspect(app);
+        AddRow(ProbePanel, _probeReport, "前面のアプリ",
+            app.Length == 0 ? "取得できませんでした" : AppLabel(target.DisplayName, app), app.Length > 0 ? null : false);
+        _lastApp = app;
+        if (app.Length > 0) ProbeRuleButton.Visibility = Visibility.Visible;
+
+        bool blocked = target.HigherPrivilege == true;
+        AddRow(ProbePanel, _probeReport, "権限",
+            target.HigherPrivilege switch
+            {
+                true => "管理者として実行中のため入力できません。そのアプリを通常の権限で開き直してください",
+                false => "管理者権限による制限はありません",
+                null => "確認できませんでした",
+            },
+            target.HigherPrivilege switch { true => false, false => true, null => null });
 
         bool hasFocus = TextInjector.HasTextInputFocus();
+        // 分かるのはキー入力の行き先があることだけで、文字の入る欄かどうかは確かめられない
         AddRow(ProbePanel, _probeReport, "入力欄",
-            hasFocus ? "見つかりました" : "見つかりません（文字を入力できる欄をクリックしてから試してください）", hasFocus);
+            hasFocus ? "キー入力の行き先はあります（文字を入力できる欄かどうかは確認できません）"
+                     : "見つかりません（文字を入力できる欄をクリックしてから試してください）",
+            hasFocus ? null : false);
 
         bool methodOverride = app.Length > 0 && s.AppInputMethods.ContainsKey(app);
         AddRow(ProbePanel, _probeReport, "文字の入れ方",
@@ -144,72 +224,125 @@ public partial class DiagnosticsWindow : Window
                 null => "取得できませんでした（IME を使わないアプリか、入力欄が無い）",
             }, null);
 
-        BringBack();
+        return blocked;
+    }
+
+    private static string AppLabel(string displayName, string processName) =>
+        displayName.Length > 0 ? $"{displayName}（{processName}）" : processName;
+
+    private void AppRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastApp.Length > 0) _openAppRules(_lastApp);
     }
 
     // ───────────── テスト入力 ─────────────
 
     private void Test_Click(object sender, RoutedEventArgs e) =>
-        StartCountdown(TestCountdown, "秒後に入力します。試したいアプリの入力欄をクリックしてください", RunTest);
+        StartCountdown(TestButton, TestCountdown, "試したいアプリの入力欄をクリックしてください", RunTest);
 
     private void RunTest()
     {
         if (IsSelfForeground())
         {
-            TestResult.Foreground = (Brush)FindResource("WarnBrush");
-            TestResult.Text = "⚠ この画面が前面のままでした。ボタンを押した後、5 秒以内に試したいアプリの入力欄をクリックしてください。";
-            _testReport = "テスト入力: " + TestResult.Text;
+            ShowTestResult("⚠ この画面が前面のままでした。ボタンを押した後、5 秒以内に試したいアプリの入力欄をクリックしてください。", warn: true);
             return;
         }
 
+        // 入力すると IME の状態などが変わるため、先に入力先を調べる
+        bool blocked = Probe();
         var app = _controller.InjectTest(TestText);
-        if (app.Length > 0)
+
+        // 入力した欄を隠さないよう、この画面は前に出さず、通知で知らせる
+        if (blocked)
         {
-            TestResult.Foreground = (Brush)FindResource("FgBrush");
-            TestResult.Text = $"「{app}」に入力しました。「{TestText}」がそのまま入ったか確認してください。" +
-                              "文字が欠ける・入れ替わるときは、「アプリ別の設定」で、そのアプリの文字の入れ方を「貼り付けで入れる」にしてみてください。";
+            ShowTestResult("⚠ 入力先が管理者として実行中のため、入力できません。そのアプリを通常の権限で開き直してください。", warn: true);
+        }
+        else if (app.Length > 0)
+        {
+            ShowTestResult($"テスト文を送りました。入力先に「{TestText}」がそのまま入ったか確認してください。" +
+                           "入らない・崩れるときは、このアプリの入れ方を変えてみてください。", warn: false);
+            TestRuleButton.Visibility = Visibility.Visible;
         }
         else
         {
-            TestResult.Foreground = (Brush)FindResource("WarnBrush");
-            TestResult.Text = "⚠ 入力欄が見つからず、入力できませんでした。文字を入力できる欄をクリックしてから試してください。";
+            ShowTestResult("⚠ 入力欄が見つからず、入力できませんでした。文字を入力できる欄をクリックしてから試してください。", warn: true);
         }
-        _testReport = "テスト入力: " + TestResult.Text;
-        BringBack();
+        ToastWindow.Show(!blocked && app.Length > 0 ? "テスト文を送りました。入力先をご確認ください。" : "テスト入力できませんでした。",
+            !blocked && app.Length > 0 ? ToastKind.Info : ToastKind.Warning,
+            onClick: BringBack, actionHint: "クリックすると動作チェックに戻ります");
+    }
+
+    private void ShowTestResult(string text, bool warn)
+    {
+        TestResult.Foreground = (Brush)FindResource(warn ? "WarnBrush" : "FgBrush");
+        TestResult.Text = text;
+        _testReport = "テスト入力: " + text;
+        Announce(TestResult);
     }
 
     // ───────────── 共通 ─────────────
 
     /// <summary>
     /// 数秒の猶予を置いてから処理する。その間に利用者が調べたいアプリへ切り替えられるようにするため。
+    /// 数えている間は、押したボタンが「中止」になる。
     /// </summary>
-    private void StartCountdown(TextBlock label, string message, Action action)
+    private void StartCountdown(Button button, TextBlock label, string message, Action action)
     {
-        _countdown?.Stop();
-        ProbeButton.IsEnabled = false;
-        TestButton.IsEnabled = false;
+        if (_runningButton != null)
+        {
+            // 「中止」を押した
+            StopCountdown();
+            label.Text = "中止しました。";
+            Announce(label);
+            return;
+        }
+
         ProbeCountdown.Text = "";
         TestCountdown.Text = "";
+        _runningButton = button;
+        _runningContent = button.Content;
+        button.Content = "中止";
+        ProbeButton.IsEnabled = button == ProbeButton;
+        TestButton.IsEnabled = button == TestButton;
 
         int remaining = CountdownSeconds;
-        label.Text = $"{remaining} {message}";
+        void ShowRemaining()
+        {
+            var text = $"あと {remaining} 秒。{message}";
+            label.Text = text;
+            (_countdownWindow ??= new CountdownWindow()).ShowText(text);
+        }
+        ShowRemaining();
+        Announce(label);
         _countdown = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _countdown.Tick += (_, _) =>
         {
             remaining--;
             if (remaining > 0)
             {
-                label.Text = $"{remaining} {message}";
+                ShowRemaining();
                 return;
             }
-            _countdown!.Stop();
+            StopCountdown();
             label.Text = "";
-            ProbeButton.IsEnabled = true;
-            TestButton.IsEnabled = true;
             action();
         };
         _countdown.Start();
     }
+
+    private void StopCountdown()
+    {
+        _countdown?.Stop();
+        _countdownWindow?.Hide();
+        if (_runningButton != null) _runningButton.Content = _runningContent;
+        _runningButton = null;
+        ProbeButton.IsEnabled = true;
+        TestButton.IsEnabled = true;
+    }
+
+    /// <summary>差し替えた文字を、読み上げソフトへ知らせる。</summary>
+    private static void Announce(TextBlock block) =>
+        UIElementAutomationPeer.CreatePeerForElement(block)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
 
     /// <summary>前面が VoiceDock 自身（この画面など）のままかどうか。</summary>
     private static bool IsSelfForeground() =>
@@ -219,6 +352,7 @@ public partial class DiagnosticsWindow : Window
     /// <summary>結果を見てもらえるよう、この画面を前に戻す（戻せない場合はタスクバーで点滅する）。</summary>
     private void BringBack()
     {
+        if (!IsLoaded) return;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
     }
@@ -278,10 +412,15 @@ public partial class DiagnosticsWindow : Window
             sb.AppendLine();
             sb.AppendLine(_testReport);
         }
+        // Windows のユーザー名が、保存先のパスから伝わらないようにする
+        var text = sb.ToString();
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (profile.Length > 0)
+            text = text.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
         try
         {
-            Clipboard.SetDataObject(sb.ToString(), true);
-            ToastWindow.Show("動作チェックの結果をコピーしました。");
+            Clipboard.SetDataObject(text, true);
+            ToastWindow.Show("動作チェックの結果をコピーしました。マイクの名前が含まれるので、人に送る前にご確認ください。");
         }
         catch (Exception ex)
         {
@@ -293,5 +432,9 @@ public partial class DiagnosticsWindow : Window
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 
-    private void Window_Closed(object sender, EventArgs e) => _countdown?.Stop();
+    private void Window_Closed(object sender, EventArgs e)
+    {
+        _countdown?.Stop();
+        _countdownWindow?.Close();
+    }
 }

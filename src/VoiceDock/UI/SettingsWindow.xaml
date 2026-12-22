@@ -10,6 +10,7 @@
     <Grid Margin="24,20,24,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -19,7 +20,17 @@
             <TextBlock Text="変えた内容は、その場で反映・保存されます" Style="{StaticResource SubText}" Margin="0,4,0,0"/>
         </StackPanel>
 
-        <TabControl Grid.Row="1" x:Name="Tabs">
+        <!-- どのタブを開いていても、いま話せる状態かが分かるようにする -->
+        <Border Grid.Row="1" Style="{StaticResource FormPanel}" Padding="12,8" Margin="0,0,0,12">
+            <DockPanel>
+                <Button x:Name="RestartEngineButton" DockPanel.Dock="Right" Content="認識エンジンを再起動" Margin="12,0,0,0"
+                        Visibility="Collapsed" Click="RestartEngine_Click"/>
+                <TextBlock x:Name="ReadyText" TextWrapping="Wrap" VerticalAlignment="Center"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </DockPanel>
+        </Border>
+
+        <TabControl Grid.Row="2" x:Name="Tabs">
 
             <TabItem Header="音声入力">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,18,14,8" Focusable="False">
@@ -56,7 +67,7 @@
                         <TextBox x:Name="TryBox" AcceptsReturn="True" TextWrapping="Wrap" Height="68" VerticalScrollBarVisibility="Auto"
                                  VerticalContentAlignment="Top" AutomationProperties.Name="試しに話す欄"/>
 
-                        <TextBlock Text="この欄をクリックしてホットキーを押し、話すと、いまの設定で文字が入ります" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
+                        <TextBlock x:Name="TryNote" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
                         <Border Style="{StaticResource Divider}"/>
 
@@ -71,12 +82,15 @@
                                       AutomationProperties.Name="マイク"/>
                         </DockPanel>
 
+                        <TextBlock x:Name="MicRefreshNote" Style="{StaticResource SubText}" Margin="0,6,0,0" Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Polite"/>
+
                         <TextBlock x:Name="MicWarning" Style="{StaticResource WarnText}" Margin="0,6,0,0" Visibility="Collapsed"
                                    AutomationProperties.LiveSetting="Assertive"/>
 
                         <TextBlock x:Name="MicrophoneText" Text="" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
-                        <Expander Header="詳しく" Margin="0,4,0,0">
+                        <Expander Header="マイクについて詳しく" Margin="0,4,0,0">
                             <TextBlock Text="「Windows の既定のマイク」は、Windows の 設定 → システム → サウンド → 入力 で選んだマイクです。個別に選ぶには新しい Edge / Chrome が必要です。「一覧を更新」では、名前を調べるためにマイクを一瞬だけ開きます。" Style="{StaticResource SubText}"/>
                         </Expander>
 
@@ -86,8 +100,9 @@
 
                         <Border Style="{StaticResource Divider}"/>
 
-                        <Expander x:Name="MotionExpander" Header="自動停止・表示の位置・操作音">
-                            <StackPanel Margin="0,8,0,0">
+                        <TextBlock Text="音声入力中の動き" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+
+                        <StackPanel>
                                 <TextBlock Text="話さないときに自動で止めるまでの時間" Style="{StaticResource ItemLabel}"/>
                                 <ComboBox x:Name="SilenceCombo" SelectionChanged="SilenceCombo_SelectionChanged"
                                           AutomationProperties.Name="話さないときに自動で止めるまでの時間"/>
@@ -96,8 +111,7 @@
                                           AutomationProperties.Name="音声入力中の表示の位置"/>
                                 <CheckBox x:Name="SoundCheck" Content="開始・停止のときに音を鳴らす" Margin="0,14,0,0"
                                           Checked="Option_Changed" Unchecked="Option_Changed"/>
-                            </StackPanel>
-                        </Expander>
+                        </StackPanel>
 
                     </StackPanel>
                 </ScrollViewer>
@@ -119,7 +133,9 @@
 
                         <TextBlock Text="Shift+Enter は、Enter で送信するチャットでも誤って送信しません" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
-                        <Button Content="アプリごとに変える…" HorizontalAlignment="Left" Margin="0,14,0,0" Click="OpenAppRules_Click"/>
+                        <Button Content="アプリごとに変える…" HorizontalAlignment="Left" Margin="0,16,0,0" Click="OpenAppRules_Click"/>
+
+                        <TextBlock x:Name="AppRulesNote" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
                         <Border Style="{StaticResource Divider}"/>
 
@@ -145,7 +161,7 @@
                                    AutomationProperties.LiveSetting="Assertive"/>
                             <CheckBox x:Name="SuggestUndoCheck" Content="同じ文章を何度も取り消したら、辞書への登録を勧める" Margin="0,14,0,0"
                                       Checked="Option_Changed" Unchecked="Option_Changed"/>
-                            <Expander Header="詳しく" Margin="0,4,0,0">
+                            <Expander Header="取り消しの通知について詳しく" Margin="0,4,0,0">
                             <TextBlock Text="同じ文章を 2 回取り消すと通知します。取り消した文章はメモリにだけ持ち、ファイルには保存しません。" Style="{StaticResource SubText}"/>
                         </Expander>
                         </StackPanel>
@@ -160,9 +176,13 @@
 
                         <TextBlock Text="句読点" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
 
-                        <TextBlock Text="文末などの「、」「。」" Style="{StaticResource ItemLabel}" Margin="0,0,0,6"/>
+                        <CheckBox x:Name="KeepPunctuationCheck" Content="認識した文章の途中の「、」「。」を残す"
+                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
 
-                        <ComboBox x:Name="PunctuationCombo" AutomationProperties.Name="句読点の入れ方" SelectionChanged="PunctuationCombo_SelectionChanged"/>
+                        <CheckBox x:Name="AutoPeriodCheck" Content="話の区切りごとに、文末へ「。」を付ける" Margin="0,12,0,0"
+                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
+
+                        <TextBlock x:Name="PunctuationExample" Style="{StaticResource SubText}" Margin="27,6,0,0"/>
 
                         <TextBlock x:Name="PunctuationWarning" Text="音声コマンドがオフのため、「てん」「まる」と話しても句読点は入りません（「コマンド・辞書」で変えられます）。" Style="{StaticResource WarnText}" Margin="0,6,0,0" Visibility="Collapsed"
                                    AutomationProperties.LiveSetting="Assertive"/>
@@ -190,7 +210,7 @@
                                       AutomationProperties.Name="英数字の幅"/>
                         </StackPanel>
 
-                        <Expander Header="詳しく" Margin="0,10,0,0">
+                        <Expander Header="漢数字などの詳しい決まり" Margin="0,10,0,0">
                             <TextBlock Text="漢数字は、「時」「年」「円」「人」などの数える言葉が続くときだけ変えます（「一緒」「数十人」などはそのまま）。辞書に登録した表記は変えません。" Style="{StaticResource SubText}"/>
                         </Expander>
 
@@ -201,26 +221,6 @@
             <TabItem Header="コマンド・辞書">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,18,14,8" Focusable="False">
                     <StackPanel>
-
-                        <TextBlock Text="音声コマンド" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
-
-                        <TextBlock Text="その言葉だけを話すと、文字の代わりに記号や操作を入力します" Style="{StaticResource SubText}" Margin="0,-4,0,12"/>
-
-                        <CheckBox x:Name="VoiceCommandsCheck" Content="記号・改行と、音声入力を止める言葉（「終了」など）を使う" Margin="0,0,0,0"
-                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
-
-                        <Border x:Name="VoiceCommandBorder" Style="{StaticResource FormPanel}" Margin="27,8,0,0" Padding="12,10">
-                            <Grid x:Name="VoiceCommandTable"/>
-                        </Border>
-
-                        <CheckBox x:Name="KeyCommandsCheck" Content="キー操作のコマンドを使う" Margin="0,16,0,0"
-                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
-
-                        <Border x:Name="KeyCommandBorder" Style="{StaticResource FormPanel}" Margin="27,8,0,0" Padding="12,10">
-                            <Grid x:Name="KeyCommandTable"/>
-                        </Border>
-
-                        <Border Style="{StaticResource Divider}"/>
 
                         <TextBlock Text="辞書と定型文" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
 
@@ -234,6 +234,30 @@
                             <Button Content="定型文…" MinWidth="96" Margin="8,0,0,0" Click="OpenSnippets_Click"/>
                         </StackPanel>
 
+                        <Border Style="{StaticResource Divider}"/>
+
+                        <TextBlock Text="音声コマンド" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+
+                        <TextBlock Text="その言葉だけを話すと、文字の代わりに記号や操作を入力します" Style="{StaticResource SubText}" Margin="0,-4,0,12"/>
+
+                        <CheckBox x:Name="VoiceCommandsCheck" Content="記号・改行と、音声入力を止める言葉（「終了」など）を使う" Margin="0,0,0,0"
+                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
+
+                        <Expander x:Name="VoiceCommandExpander" Header="記号・改行の言葉を見る" Margin="27,4,0,0">
+                            <Border x:Name="VoiceCommandBorder" Style="{StaticResource FormPanel}" Padding="12,10">
+                            <Grid x:Name="VoiceCommandTable"/>
+                        </Border>
+                        </Expander>
+
+                        <CheckBox x:Name="KeyCommandsCheck" Content="キー操作のコマンドを使う" Margin="0,16,0,0"
+                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
+
+                        <Expander x:Name="KeyCommandExpander" Header="キー操作の言葉を見る" Margin="27,4,0,0">
+                            <Border x:Name="KeyCommandBorder" Style="{StaticResource FormPanel}" Padding="12,10">
+                            <Grid x:Name="KeyCommandTable"/>
+                        </Border>
+                        </Expander>
+
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>
@@ -244,27 +268,27 @@
 
                         <TextBlock Text="認識エンジン" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
 
-                        <TextBlock Text="認識に使うブラウザ" Style="{StaticResource ItemLabel}" Margin="0,0,0,6"/>
+                        <TextBlock Text="使うブラウザ" Style="{StaticResource ItemLabel}" Margin="0,0,0,6"/>
 
-                        <ComboBox x:Name="BrowserCombo" AutomationProperties.Name="認識に使うブラウザ"/>
+                        <ComboBox x:Name="BrowserCombo" AutomationProperties.Name="認識エンジンが使うブラウザ"/>
 
                         <TextBlock x:Name="BrowserStatus" Text="" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
-                        <TextBlock x:Name="EngineWarning" Text="認識用のブラウザを起動できていません。Edge か Chrome が入っているかを確かめて、再起動してください。" Style="{StaticResource WarnText}" Margin="0,6,0,0" Visibility="Collapsed"
-                                   AutomationProperties.LiveSetting="Assertive"/>
+                        
 
-                        <Button x:Name="RestartEngineButton" Content="認識エンジンを再起動" HorizontalAlignment="Left" Margin="0,8,0,0"
-                                Visibility="Collapsed" Click="RestartEngine_Click"/>
+                        
 
                         <CheckBox x:Name="LocalRecognitionCheck" Content="できるだけ、この PC の中で認識する（音声をクラウドへ送らない）" Margin="0,16,0,0"
                                   Checked="Option_Changed" Unchecked="Option_Changed"/>
+
+                        <TextBlock x:Name="LocalNoteText" Style="{StaticResource SubText}" Margin="27,4,0,0"/>
 
                         <TextBlock x:Name="ModeStatus" Text="" Style="{StaticResource SubText}" Margin="27,4,0,0"/>
 
                         <TextBlock x:Name="ModeWarning" Style="{StaticResource WarnText}" Margin="27,4,0,0" Visibility="Collapsed"
                                    AutomationProperties.LiveSetting="Assertive"/>
 
-                        <Expander Header="詳しく" Margin="27,4,0,0">
+                        <Expander Header="端末内の認識について詳しく" Margin="27,4,0,0">
                             <TextBlock Text="新しい Edge / Chrome が必要です。対応していない場合や、言語パックがまだ入っていない場合は、自動でクラウドでの認識になります。" Style="{StaticResource SubText}"/>
                         </Expander>
 
@@ -275,7 +299,10 @@
                         <CheckBox x:Name="LogRecognitionCheck" Content="認識した文章をログファイルに残す" Margin="0,0,0,0"
                                   Checked="Option_Changed" Unchecked="Option_Changed"/>
 
-                        <TextBlock Text="注意: オンにすると、入力した内容そのもの（顧客名なども）が 30 日間ファイルに残ります" Style="{StaticResource WarnText}" Margin="27,4,0,0"/>
+                        <TextBlock x:Name="LogNote" Style="{StaticResource SubText}" Margin="27,4,0,0"/>
+
+                        <Button Content="ログを開く" Style="{StaticResource LinkButton}" HorizontalAlignment="Left" Margin="27,4,0,0"
+                                Click="OpenLog_Click"/>
 
                         <Border Style="{StaticResource Divider}"/>
 
@@ -352,7 +379,7 @@
 
         </TabControl>
 
-        <DockPanel Grid.Row="2" Margin="0,14,0,0" LastChildFill="False">
+        <DockPanel Grid.Row="3" Margin="0,14,0,0" LastChildFill="False">
             <Button DockPanel.Dock="Right" Content="閉じる" MinWidth="88" IsCancel="True" Click="Close_Click"/>
             <Button Content="使い方" Style="{StaticResource LinkButton}" VerticalAlignment="Center" Click="Help_Click"/>
             <Button Content="動作チェック…" Style="{StaticResource LinkButton}" Margin="12,0,0,0" VerticalAlignment="Center" Click="Diagnostics_Click"/>

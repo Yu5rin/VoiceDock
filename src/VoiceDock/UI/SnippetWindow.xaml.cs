@@ -430,6 +430,8 @@ public partial class SnippetWindow : Window
             return;
 
         var before = _rows.ToList();
+        // 消す項目と関係のない書きかけは残す（Ctrl+A などで複数を選んだときは、捨てる確認を通っていない）
+        bool keepForm = HasUnsavedInput() && (_editing == null || !targets.Contains(_editing));
         // 自分で一覧を書き換える間は、選択の変化を「別の項目を選んだ」と取り違えない
         _loadingForm = true;
         foreach (var t in targets) _rows.Remove(t);
@@ -437,7 +439,7 @@ public partial class SnippetWindow : Window
         _loadingForm = true;
         Grid.UnselectAll();
         _loadingForm = false;
-        ClearForm();
+        if (!keepForm) ClearForm();
         RememberForUndo(before);
         DeleteButton.IsEnabled = false;
         Report(ListStatus, saved, targets.Count == 1

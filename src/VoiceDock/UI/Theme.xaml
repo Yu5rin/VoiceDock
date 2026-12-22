@@ -128,6 +128,7 @@
 
     <!-- 説明の続き。ふだんは畳んでおき、知りたいときだけ開く -->
     <Style TargetType="Expander">
+        <Setter Property="IsTabStop" Value="False"/>
         <Setter Property="Foreground" Value="{StaticResource FgBrush}"/>
         <Setter Property="Template">
             <Setter.Value>
@@ -160,6 +161,9 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsExpanded" Value="True">
                             <Setter TargetName="Body" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Header" Property="Opacity" Value="0.45"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

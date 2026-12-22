@@ -24,6 +24,7 @@ public sealed class SettingsHost
     public required Action OpenAppRules { get; init; }
     public required Action OpenDiagnostics { get; init; }
     public required Action OpenHelp { get; init; }
+    public required Action OpenLog { get; init; }
     public required Action OpenDataFolder { get; init; }
     public required Action CheckUpdate { get; init; }
     public required Action RestartBrowser { get; init; }

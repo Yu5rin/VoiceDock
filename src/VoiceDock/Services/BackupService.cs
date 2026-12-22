@@ -50,6 +50,9 @@ public sealed class BackupService
         _log = log;
     }
 
+    /// <summary>今の辞書と定型文の件数（復元の確認で、置き換わる量を示す）。</summary>
+    public (int Words, int Snippets) CurrentCounts => (_dictionary.Entries.Count, _snippets.Entries.Count);
+
     /// <summary>現在の設定・辞書・定型文を 1 つのファイルに保存する。</summary>
     public void Save(string path)
     {

@@ -672,7 +672,7 @@ public partial class App : Application
     /// <summary>使い方のページ（README）を既定のブラウザで開く。</summary>
     private void OpenHelp()
     {
-        const string url = "https://github.com/Yu5rin/VoiceDock#readme";
+        const string url = "https://github.com/Yu5rin/VoiceDock#使い方";
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo { FileName = url, UseShellExecute = true });
@@ -786,6 +786,7 @@ public partial class App : Application
             OpenAppRules = ShowAppRules,
             OpenDiagnostics = ShowDiagnostics,
             OpenHelp = OpenHelp,
+            OpenLog = ShowLog,
             OpenDataFolder = OpenDataFolder,
             CheckUpdate = () => _ = CheckForUpdateAsync(manual: true),
             RestartBrowser = RestartBrowser,

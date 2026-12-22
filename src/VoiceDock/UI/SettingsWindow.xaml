@@ -229,7 +229,7 @@
 
                         <TextBlock Text="辞書と定型文" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
 
-                        <TextBlock Text="辞書は誤認識を直し、定型文は短い読みから長い文章を入れます" Style="{StaticResource SubText}" Margin="0,-4,0,12"/>
+                        <TextBlock Text="辞書は誤認識を直し、定型文は短い言葉を話すと長い文章を入れます" Style="{StaticResource SubText}" Margin="0,-4,0,12"/>
 
                         <Button Content="辞書…" MinWidth="96" HorizontalAlignment="Left" Click="OpenDictionaryButton_Click"/>
 

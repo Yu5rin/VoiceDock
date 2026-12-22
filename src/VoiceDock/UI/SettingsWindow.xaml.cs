@@ -293,7 +293,7 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(LocalRecognitionCheck, LocalNote(s));
         AutomationProperties.SetHelpText(KanjiNumberCheck, japanese ? "" : JapaneseOnlyNote.Text);
         AutomationProperties.SetHelpText(QuestionCheck, "声の高さはこの PC の中で調べます。付かないことや、余分に付くことがあります");
-        AutomationProperties.SetHelpText(SnippetsCheck, "辞書は誤認識を直し、定型文は短い読みから長い文章を入れます");
+        AutomationProperties.SetHelpText(SnippetsCheck, "辞書は誤認識を直し、定型文は短い言葉を話すと長い文章を入れます");
 
         SetVisible(RevertButton, ComparisonKey(s) != _openedKey);
     }

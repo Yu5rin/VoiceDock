@@ -5,7 +5,7 @@ using VoiceDock.Models;
 namespace VoiceDock.UI;
 
 /// <summary>
-/// タスクトレイ常駐アイコン。状態に応じて色を変え、右クリックメニューを提供する。
+/// タスクトレイ常駐アイコン。状態に応じて色を変え、左クリックで音声入力の開始/停止、右クリックでメニューを提供する。
 ///
 /// メニューは「よく使う順」に並べる。
 /// ・いちばん上: 音声入力の開始/停止、直前の入力の取り消し・辞書登録、認識言語
@@ -28,9 +28,6 @@ public sealed class TrayIconController : IDisposable
     // Windows の「テキストのサイズ」に合わせた大きさにする
     private readonly Font _menuFont = new("Yu Gothic UI", (float)(9 * WindowBehavior.TextScale()));
     private readonly Font _menuFontBold = new("Yu Gothic UI", (float)(9 * WindowBehavior.TextScale()), FontStyle.Bold);
-    private readonly ContextMenuStrip _menu;
-    /// <summary>左クリックとダブルクリックを区別するための待ち時間。</summary>
-    private readonly System.Windows.Forms.Timer _clickTimer = new() { Interval = SystemInformation.DoubleClickTime };
     private bool _listening;
     private TrayState _state = TrayState.Preparing;
 
@@ -39,8 +36,10 @@ public sealed class TrayIconController : IDisposable
     private readonly WinEventDelegate _foregroundHandler;
     private readonly IntPtr _foregroundHook;
 
-    /// <summary>メニューから開始/停止を選んだ。引数は、直前まで使っていたウィンドウ。</summary>
+    /// <summary>アイコンの左クリックか、メニューから開始/停止を選んだ。引数は、直前まで使っていたウィンドウ。</summary>
     public event Action<IntPtr>? RecordToggleRequested;
+    /// <summary>ダブルクリックだったため、1 回目のクリックでの開始を取りやめる。</summary>
+    public event Action? RecordStartCanceled;
     public event Action? UndoRequested;
     public event Action? RegisterLastToDictionaryRequested;
     public event Action? HistoryRequested;
@@ -67,7 +66,7 @@ public sealed class TrayIconController : IDisposable
 
     public TrayIconController()
     {
-        var menu = _menu = new ContextMenuStrip
+        var menu = new ContextMenuStrip
         {
             Renderer = new DarkMenuRenderer(),
             ShowImageMargin = false,
@@ -154,22 +153,17 @@ public sealed class TrayIconController : IDisposable
             Visible = true,
             ContextMenuStrip = menu,
         };
-        // 左クリックでも同じメニューを開く。ダブルクリック（設定を開く）と区別するため、少し待ってから開く
-        _clickTimer.Tick += (_, _) =>
-        {
-            _clickTimer.Stop();
-            ShowMenu();
-        };
+        // 左クリックで、すぐに音声入力を開始/停止する。ダブルクリックかどうかを待つと、話し始めが遅れるため、
+        // ダブルクリック（設定を開く）だったときに、1 回目のクリックで始めたものを取りやめる
         _notifyIcon.MouseClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            _clickTimer.Stop();
-            _clickTimer.Start();
+            RecordToggleRequested?.Invoke(_lastAppWindow);
         };
         _notifyIcon.MouseDoubleClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            _clickTimer.Stop();
+            RecordStartCanceled?.Invoke();
             SettingsRequested?.Invoke();
         };
 
@@ -187,15 +181,6 @@ public sealed class TrayIconController : IDisposable
     {
         if (e.Category != Microsoft.Win32.UserPreferenceCategory.General) return;
         try { _notifyIcon.Icon = IconFactory.Get(_state); } catch { /* 描き直せなくても動作に影響しない */ }
-    }
-
-    private void ShowMenu()
-    {
-        // NotifyIcon は右クリックでしかメニューを出さないため、同じ出し方（外側を押すと閉じる）を呼び出す
-        var show = typeof(NotifyIcon).GetMethod("ShowContextMenu",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        if (show != null) show.Invoke(_notifyIcon, null);
-        else _menu.Show(Cursor.Position);
     }
 
     /// <summary>タスクバー・通知領域・デスクトップ・このメニュー以外のウィンドウを覚える。</summary>
@@ -329,7 +314,6 @@ public sealed class TrayIconController : IDisposable
     {
         Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
-        _clickTimer.Dispose();
         _notifyIcon.Visible = false;
         _notifyIcon.Dispose();
         _menuFont.Dispose();

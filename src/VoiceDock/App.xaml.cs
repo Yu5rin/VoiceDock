@@ -311,7 +311,8 @@ public partial class App : Application
         var processor = new TextProcessor(_settings, _dictionary, _snippets);
         _controller = new RecordingController(_log, _settings, processor, _speech, _tray, _overlay);
         _controller.ListeningChanged += listening => _tray!.SetListening(listening);
-        _tray.RecordToggleRequested += target => _controller!.ToggleFromMenu(target);
+        _tray.RecordToggleRequested += target => _controller?.ToggleFromMenu(target);
+        _tray.RecordStartCanceled += () => _controller?.CancelMenuStart();
         _controller.EngineFailed = IsEngineFailed;
         _controller.RestartEngine = RestartBrowser;
         _tray.EngineFailed = IsEngineFailed;
@@ -446,7 +447,7 @@ public partial class App : Application
         if (!_settings.Current.FirstRunDone)
         {
             var key = HotkeySpec.Display(_settings.Current.Hotkey);
-            const string where = "設定は、画面右下（タスクトレイ）のマイクのアイコンをクリックして開けます。";
+            const string where = "設定は、画面右下（タスクトレイ）のマイクのアイコンを右クリックして開けます。";
             bool engineOk = !IsEngineFailed();
             bool hotkeyOk = _hotkey.IsRecordRegistered;
             var guide = !engineOk

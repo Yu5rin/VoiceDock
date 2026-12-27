@@ -256,11 +256,15 @@ public sealed class RecordingController : IDisposable
     /// <param name="target">メニューを開く前に使っていたウィンドウ。開始の前に前面へ戻す。</param>
     public async void ToggleFromMenu(IntPtr target)
     {
+        int request = ++_menuRequest;
+        _startedFromMenu = false;
         lock (_sync)
         {
             if (_listening)
             {
-                StopListening("メニュー");
+                // 止めた後に届く最後の文章が、タスクバーではなく元の入力欄に入るようにする
+                TextInjector.TryActivateWindow(target);
+                StopListening("トレイ");
                 return;
             }
         }
@@ -270,10 +274,28 @@ public sealed class RecordingController : IDisposable
         if (returned) await Task.Delay(250);
         lock (_sync)
         {
-            if (_listening) return;
+            // 待っている間に、ほかの操作で始まった・取りやめた場合は何もしない
+            if (_listening || request != _menuRequest) return;
             StartListening();
+            _startedFromMenu = _listening;
         }
         if (!returned) _overlay.ShowHint("入力欄をクリックしてください");
+    }
+
+    /// <summary>トレイからの操作の番号（待っている間に取りやめたかを見分ける）。UI スレッドだけで使う。</summary>
+    private int _menuRequest;
+    private bool _startedFromMenu;
+
+    /// <summary>
+    /// 直前のトレイからの開始を取りやめる。アイコンのダブルクリック（設定を開く）では、
+    /// 1 回目のクリックで音声入力が始まっているため。UI スレッドで呼ぶこと。
+    /// </summary>
+    public void CancelMenuStart()
+    {
+        _menuRequest++;
+        if (!_startedFromMenu) return;
+        _startedFromMenu = false;
+        lock (_sync) StopListening("ダブルクリック");
     }
 
     /// <summary>

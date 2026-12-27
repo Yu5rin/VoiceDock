@@ -11,7 +11,8 @@ namespace VoiceDock.Services;
 /// <summary>
 /// 辞書登録機能。社内用語・人名などの誤認識対策として、
 /// 認識後の文字列を「誤認識語→正しい語」で強制置換する。
-/// （Web Speech API では認識前のヒント指定ができないため、後段の置換で対応する）
+/// Web Speech API では認識前のヒント指定ができないため、後段の置換で対応する。
+/// 認識方式「Haas」では、同じ登録を認識の前にも伝える（<see cref="HintWords"/>）。
 /// データは保存先（AppPaths.Root）の dictionary.json に保存し、CSV でエクスポート/インポートできる。
 /// </summary>
 public sealed class DictionaryService
@@ -53,6 +54,28 @@ public sealed class DictionaryService
     public IReadOnlyList<DictionaryEntry> Entries
     {
         get { lock (_sync) return _entries.Select(e => e.Clone()).ToList(); }
+    }
+
+    private int _version;
+
+    /// <summary>登録の内容が変わるたびに増える番号（使用回数だけの変化では増えない）。</summary>
+    public int Version => Volatile.Read(ref _version);
+
+    /// <summary>これより長い表記は、言葉ではなく文章の差し込みとみなして認識の前には伝えない。</summary>
+    private const int MaxHintLength = 30;
+
+    /// <summary>
+    /// 認識の前に伝える言葉（出したい表記と、その読み）。
+    /// 「全体が一致したときだけ」の項目は、ほかの文に紛れ込むと困る言葉なので含めない。
+    /// </summary>
+    public IReadOnlyList<(string Written, string Reading)> HintWords()
+    {
+        lock (_sync)
+            return _entries
+                .Where(e => !e.WholeOnly && !string.IsNullOrWhiteSpace(e.Wrong) && !string.IsNullOrWhiteSpace(e.Correct) &&
+                            e.Wrong.Length <= MaxHintLength && e.Correct.Length <= MaxHintLength && !e.Correct.Contains('\n'))
+                .Select(e => (e.Correct, e.Wrong))
+                .ToList();
     }
 
     public void Load()
@@ -128,6 +151,7 @@ public sealed class DictionaryService
                 })
                 .ToList();
             _usageDirty = false;
+            Interlocked.Increment(ref _version);
             return Save();
         }
     }

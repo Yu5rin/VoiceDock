@@ -1,5 +1,6 @@
 using VoiceDock.Models;
 using VoiceDock.Services;
+using VoiceDock.Services.Haas;
 
 // 作業用フォルダに保存先を向ける（本物の設定を触らない）
 var home = Path.Combine(Path.GetTempPath(), "vd-test-" + Guid.NewGuid().ToString("N"));
@@ -211,6 +212,42 @@ Check("認識方式: 既定はブラウザ", new AppSettings().SpeechEngine == S
     Check("Haas: 大きさの違うファイルは導入済みとみなさない", !store.IsInstalled);
     store.Delete();
     Check("Haas: 削除できる", !Directory.Exists(store.Directory));
+}
+
+// ── 辞書の言葉を認識の前に伝える（Haas） ──
+{
+    var before = dict.Entries.ToList();
+    int version = dict.Version;
+    dict.Replace(new[]
+    {
+        new DictionaryEntry { Wrong = "みょうげつ", Correct = "妙月" },
+        new DictionaryEntry { Wrong = "りょうかい", Correct = "了解しました。", WholeOnly = true },
+        new DictionaryEntry { Wrong = "じゅうしょ", Correct = new string('あ', 31) },
+        new DictionaryEntry { Wrong = "", Correct = "空" },
+    });
+    var hintWords = dict.HintWords();
+    Check("辞書: 先に伝える言葉（全体のみ・長文・読みの無いものは除く）", hintWords.Count == 1 && hintWords[0] == ("妙月", "みょうげつ"), string.Join(" / ", hintWords));
+    int changed = dict.Version;
+    dict.ApplyReplacements("みょうげつさん", countUsage: true);
+    Check("辞書: 内容の変更だけを知らせる（使用回数では変わらない）", changed > version && dict.Version == changed);
+    dict.Replace(before);
+
+    var voc = new HaasVocabulary(new[] { new HaasWord("妙月", "みょうげつ"), new HaasWord("Haas", "ハース"), new HaasWord("許可証", "きょかしょ"), new HaasWord("角", "か") });
+    Check("Haas の言葉: 1 文字の読みは伝えない", voc.Count == 3);
+    Check("Haas の言葉: ひらがなの読みはカタカナでも伝える", voc.Spellings.Contains("みょうげつ") && voc.Spellings.Contains("ミョウゲツ"));
+    Check("Haas の言葉: カタカナ語の途中には当てない", voc.Find("ハースト").Count == 0 && voc.Find("ハースです").Count == 1);
+    Same("Haas の言葉: 英字を登録した表記にそろえ、読みは辞書に任せる", voc.FormatWritten("ＨＡＡＳとハース"), "Haasとハース");
+    Same("Haas の言葉: 登録した言葉になる変更を採る", HaasGuard.Choose("許可書がなければ入れない。", "許可証がなければ入れない。", voc, true), "許可証がなければ入れない。");
+    Same("Haas の言葉: 関係の無い変更は採らない", HaasGuard.Choose("今日は晴れです。", "京は腫れです。", voc, true), "今日は晴れです。");
+    Same("Haas の言葉: 話していない言葉の書き足しは採らない", HaasGuard.Choose("そうですね。", "そうですねみょうげつ。", voc, true), "そうですね。");
+    Same("Haas の言葉: 声が無ければ採らない", HaasGuard.Choose("許可書", "許可証", voc, false), "許可書");
+    Check("Haas の言葉: 声の有無", !HaasGuard.HasSpeech(new float[1600]) && HaasGuard.HasSpeech(Enumerable.Repeat(0.05f, 1600).ToArray()));
+
+    var tree = new HaasBoostingTree(new[] { new[] { 5, 6, 7 }, new[] { 6, 8 } }, 2.0);
+    var first = tree.Advance(HaasBoostingTree.Root);
+    var second = tree.Advance(first.Tokens[5].Next);
+    Check("Haas の言葉: 言葉の途中で外れたら、足した点を戻す", first.Default == 0 && first.Tokens[5].Score == 2f && second.Default == -2f && second.Tokens[6].Score > 2f);
+    Check("Haas の言葉: 途中から別の言葉に続けられる", tree.Advance(second.Tokens[6].Next).Tokens.ContainsKey(8));
 }
 
 // ── 一時的に読めないファイル ──

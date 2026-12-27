@@ -275,7 +275,7 @@ public partial class App : Application
         // 認識ブリッジ（ローカルサーバー）を起動し、認識用ブラウザ(Edge)を裏で立ち上げる
         _bridge = new SpeechBridgeServer(_log);
         _haasStore = new HaasModelStore(AppPaths.Root);
-        _haas = new HaasEngine(_log, _settings, _haasStore);
+        _haas = new HaasEngine(_log, _settings, _haasStore, _dictionary);
         _installer = new HaasInstaller(_log, _haasStore);
         _installer.Completed += OnModelDownloaded;
         _activeEngine = _settings.Current.SpeechEngine;

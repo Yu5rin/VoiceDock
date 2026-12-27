@@ -22,10 +22,10 @@
 
         <TextBlock Grid.Row="0" Text="辞書" Style="{StaticResource PageTitle}"/>
         <StackPanel Grid.Row="1" Margin="0,4,0,10">
-            <TextBlock Style="{StaticResource SubText}" Text="認識された文字を、登録した表記に置き換えます。"/>
+            <TextBlock Style="{StaticResource SubText}" Text="認識された文字を、登録した表記に置き換えます。認識方式が「Haas」のときは、登録した言葉を先にモデルへ伝え、聞き取りやすくもします。"/>
             <Expander Header="登録のしかた">
                 <TextBlock Style="{StaticResource SubText}"
-                           Text="「やまだ」のように読みで登録すると、「ヤマダ」と認識されたときにも当たります。別の漢字になってしまう言葉は、実際に出てくる文字をそのまま登録してください。一覧の項目を選ぶと、上の欄で書き直せます。"/>
+                           Text="「やまだ」のように読みで登録すると、「ヤマダ」と認識されたときにも当たります。別の漢字になってしまう言葉は、実際に出てくる文字をそのまま登録してください。一覧の項目を選ぶと、上の欄で書き直せます。&#10;人名や社内用語は「みょうげつ → 妙月」のように読みで登録すると、「Haas」でも聞き取りやすくなります。「話した言葉全体が一致したときだけ」にした言葉と、30 文字を超える言葉は、先に伝えません。"/>
             </Expander>
             <Border x:Name="LoadFailedBanner" Style="{StaticResource FormPanel}" Margin="0,8,0,0" Visibility="Collapsed"
                     BorderBrush="{StaticResource DangerBrush}">

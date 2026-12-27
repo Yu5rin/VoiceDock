@@ -15,11 +15,13 @@ public sealed class HaasEngine : ISpeechEngine, IDisposable
     private readonly LogService _log;
     private readonly SettingsService _settings;
     private readonly HaasModelStore _store;
+    private readonly DictionaryService _dictionary;
     private readonly BlockingCollection<Action> _work = new();
     private readonly Thread _worker;
 
     private volatile HaasTranscriber? _transcriber;
     private Recording? _recording;          // 作業スレッドだけが触る
+    private (HaasTranscriber Model, int Version, HaasHints? Hints)? _hints; // 作業スレッドだけが触る
     private volatile bool _disposed;
 
     /// <summary>モデルを読み込めなかったか。</summary>
@@ -46,11 +48,12 @@ public sealed class HaasEngine : ISpeechEngine, IDisposable
         public bool Finished;
     }
 
-    public HaasEngine(LogService log, SettingsService settings, HaasModelStore store)
+    public HaasEngine(LogService log, SettingsService settings, HaasModelStore store, DictionaryService dictionary)
     {
         _log = log;
         _settings = settings;
         _store = store;
+        _dictionary = dictionary;
         _worker = new Thread(() =>
         {
             foreach (var job in _work.GetConsumingEnumerable())
@@ -108,6 +111,7 @@ public sealed class HaasEngine : ISpeechEngine, IDisposable
                 StopRecording();
                 var transcriber = _transcriber;
                 _transcriber = null;
+                _hints = null;
                 transcriber?.Dispose();
             }
             finally
@@ -196,7 +200,7 @@ public sealed class HaasEngine : ISpeechEngine, IDisposable
                 int device = FindDevice(micLabel);
                 input = new WaveInEvent { DeviceNumber = device, WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 50 };
                 var session = new HaasLiveSession(
-                    audio => transcriber.Transcribe(audio, _settings.Current.RemoveFillers),
+                    audio => transcriber.Transcribe(audio, _settings.Current.RemoveFillers, HintsFor(transcriber)),
                     text => FinalText?.Invoke(text, false),
                     draft => PartialText?.Invoke(draft));
                 var recording = new Recording { Input = input, Session = session, Microphone = micLabel, Model = transcriber };
@@ -225,6 +229,26 @@ public sealed class HaasEngine : ISpeechEngine, IDisposable
             }
         });
         return Task.CompletedTask;
+    }
+
+    /// <summary>辞書の言葉を、認識の前に伝える形にしたもの。辞書が変わったときだけ作り直す。</summary>
+    private HaasHints? HintsFor(HaasTranscriber transcriber)
+    {
+        int version = _dictionary.Version;
+        if (_hints is { } current && current.Model == transcriber && current.Version == version) return current.Hints;
+        HaasHints? hints = null;
+        try
+        {
+            hints = transcriber.CreateHints(_dictionary.HintWords().Select(w => new HaasWord(w.Written, w.Reading)));
+            if (hints != null) _log.Info($"辞書の言葉を認識の前に伝えます（{hints.Vocabulary.Count} 語）");
+        }
+        catch (Exception ex)
+        {
+            // 伝えられなくても認識はでき、辞書の置き換えも働く
+            _log.Warn($"辞書の言葉を認識の前に伝えられませんでした: {ex.Message}");
+        }
+        _hints = (transcriber, version, hints);
+        return hints;
     }
 
     public Task StopRecognitionAsync()

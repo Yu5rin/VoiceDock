@@ -5,7 +5,8 @@ namespace VoiceDock.Models;
 /// <summary>
 /// 辞書の 1 エントリ。「誤認識語 → 正しい語」の対応。
 /// Web Speech API には認識前のヒントを渡す手段が無いため、
-/// 辞書は認識後の強制置換にのみ使う。誤認識語が空の行は何も置換しない。
+/// ブラウザ方式では認識後の強制置換にのみ使う。認識方式「Haas」では認識の前にも伝える。
+/// 誤認識語が空の行は何も置換しない。
 /// </summary>
 public class DictionaryEntry
 {

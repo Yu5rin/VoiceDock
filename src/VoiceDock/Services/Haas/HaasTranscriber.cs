@@ -3,6 +3,9 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace VoiceDock.Services.Haas;
 
+/// <summary>前もって伝える言葉を、モデルで使える形にしたもの。</summary>
+public sealed record HaasHints(HaasVocabulary Vocabulary, HaasBoostingTree Tree);
+
 /// <summary>Haas-ja-v1.5（ONNX int8）で、ひと区切りの音声を文章にする。同時には呼ばないこと。</summary>
 public sealed class HaasTranscriber : IDisposable
 {
@@ -19,6 +22,8 @@ public sealed class HaasTranscriber : IDisposable
     private readonly HaasMelFrontend _frontend;
     private readonly HaasTokenizer _tokenizer;
     private readonly RunOptions _run = new();
+    private readonly string _directory;
+    private HaasTextEncoder? _encoderForWords;
 
     public HaasTranscriber(string directory, int threads)
     {
@@ -28,6 +33,7 @@ public sealed class HaasTranscriber : IDisposable
             ReadFloats(Path.Combine(directory, "mel_window.f32")),
             ReadFloats(Path.Combine(directory, "mel_filterbank.f32")));
         _tokenizer = new HaasTokenizer(directory);
+        _directory = directory;
 
         using var options = new SessionOptions
         {
@@ -50,9 +56,19 @@ public sealed class HaasTranscriber : IDisposable
         }
     }
 
+    /// <summary>前もって伝える言葉を準備する。伝える言葉が無ければ null。</summary>
+    public HaasHints? CreateHints(IEnumerable<HaasWord> words)
+    {
+        var vocabulary = new HaasVocabulary(words);
+        if (vocabulary.IsEmpty) return null;
+        _encoderForWords ??= new HaasTextEncoder(Path.Combine(_directory, "tokenizer.json"));
+        return new HaasHints(vocabulary, new HaasBoostingTree(vocabulary, _encoderForWords));
+    }
+
     /// <param name="audio">16kHz・モノラルの音声</param>
     /// <param name="removeFillers">「えー」や言い直しを省いた書き方にする</param>
-    public string Transcribe(ReadOnlySpan<float> audio, bool removeFillers = false)
+    /// <param name="hints">前もって伝える言葉</param>
+    public string Transcribe(ReadOnlySpan<float> audio, bool removeFillers = false, HaasHints? hints = null)
     {
         var (mel, frames) = _frontend.Compute(audio);
         if (frames < 2) return "";
@@ -67,11 +83,16 @@ public sealed class HaasTranscriber : IDisposable
 
         int length = (int)Scalar(outputs[1]);
         var projected = outputs[0].GetTensorDataAsSpan<float>()[..(length * JointDim)].ToArray();
-        return _tokenizer.Decode(Decode(projected, length, removeFillers ? 1 : 0));
+        int mode = removeFillers ? 1 : 0;
+        var plain = _tokenizer.Decode(Decode(projected, length, mode, null));
+        if (hints == null) return plain;
+        // 言葉を伝えた読み方もして、確かな変更だけを採る。重い処理（エンコーダー）は 1 回で済む
+        var boosted = _tokenizer.Decode(Decode(projected, length, mode, hints.Tree));
+        return HaasGuard.Choose(plain, boosted, hints.Vocabulary, HaasGuard.HasSpeech(audio));
     }
 
     /// <summary>TDT の貪欲法。1 文字出すたびに、次の文字まで何コマ進むかもモデルが答える。</summary>
-    private List<int> Decode(float[] projected, int frames, int mode)
+    private List<int> Decode(float[] projected, int frames, int mode, HaasBoostingTree? boost)
     {
         var labels = new List<int>();
         if (frames <= 0) return labels;
@@ -79,6 +100,7 @@ public sealed class HaasTranscriber : IDisposable
         var state = new float[StateSize];
         var predicted = new float[JointDim];
         var modeArray = new[] { mode };
+        int boostState = HaasBoostingTree.Root;
 
         ReadOnlyMemory<float> FrameAt(int t) => projected.AsMemory(t * JointDim, JointDim);
 
@@ -86,6 +108,8 @@ public sealed class HaasTranscriber : IDisposable
         {
             int token = (int)Scalar(outputs[tokenIndex]);
             int duration = Durations[(int)Scalar(outputs[tokenIndex + 1])];
+            if (boost != null && token != Blank)
+                token = PickBoosted(outputs[tokenIndex + 2].GetTensorDataAsSpan<float>()[..Blank], boost.Advance(boostState));
             if (token == Blank && duration == 0) duration = 1;
             return (token, duration);
         }
@@ -100,7 +124,9 @@ public sealed class HaasTranscriber : IDisposable
             using var outputs = _step.Run(_run,
                 new[] { "label", "decoder_state", "mode", "encoded_projected" },
                 new[] { labelValue, stateValue, modeValue, frameValue },
-                new[] { "decoder_projected", "next_decoder_state", "token", "duration" });
+                boost == null
+                    ? new[] { "decoder_projected", "next_decoder_state", "token", "duration" }
+                    : new[] { "decoder_projected", "next_decoder_state", "token", "duration", "label_logits" });
             outputs[0].GetTensorDataAsSpan<float>().CopyTo(predicted);
             outputs[1].GetTensorDataAsSpan<float>().CopyTo(state);
             return Pick(outputs.ToList(), 2);
@@ -113,7 +139,7 @@ public sealed class HaasTranscriber : IDisposable
             using var outputs = _joint.Run(_run,
                 new[] { "encoded_projected", "decoder_projected" },
                 new[] { frameValue, predictedValue },
-                new[] { "token", "duration" });
+                boost == null ? new[] { "token", "duration" } : new[] { "token", "duration", "label_logits" });
             return Pick(outputs.ToList(), 0);
         }
 
@@ -133,12 +159,27 @@ public sealed class HaasTranscriber : IDisposable
             if (token == Blank) break;
 
             labels.Add(token);
+            if (boost != null)
+                boostState = boost.Advance(boostState).Tokens.TryGetValue(token, out var entry) ? entry.Next : HaasBoostingTree.Root;
             repeats = lastTime == labelTime ? repeats + 1 : 1;
             lastTime = labelTime;
             if (time < frames && repeats >= MaxSymbols && lastTime == time) time++;
             pending = Step(token, Math.Min(time, frames - 1));
         }
         return labels;
+    }
+
+    /// <summary>伝えた言葉の点を足して、いちばん点の高い文字を選ぶ。</summary>
+    private static int PickBoosted(ReadOnlySpan<float> logits, HaasBoostingTree.Step step)
+    {
+        int best = 0;
+        float bestScore = float.NegativeInfinity;
+        for (int i = 0; i < logits.Length; i++)
+        {
+            float score = logits[i] + (step.Tokens.TryGetValue(i, out var entry) ? entry.Score : step.Default);
+            if (score > bestScore) (best, bestScore) = (i, score);
+        }
+        return best;
     }
 
     private static long Scalar(OrtValue value) =>

@@ -1,5 +1,6 @@
 using VoiceDock.Models;
 using VoiceDock.Services;
+using VoiceDock.Services.Haas;
 
 namespace VoiceDock.UI;
 
@@ -31,4 +32,6 @@ public sealed class SettingsHost
     public required Func<bool> CloseRelatedWindows { get; init; }
     public required Func<BackupContents, bool> RestoreBackup { get; init; }
     public required Action Reopen { get; init; }
+    public required HaasInstaller Installer { get; init; }
+    public required Action DeleteModel { get; init; }
 }

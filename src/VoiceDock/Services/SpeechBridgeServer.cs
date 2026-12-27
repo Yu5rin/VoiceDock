@@ -15,8 +15,11 @@ public sealed record MicrophoneDevice(string Id, string Label);
 /// ブラウザ側が Web Speech API で音声認識を行い、確定/暫定テキストと音量レベルを送ってくる。
 /// 本体からは「開始」「停止」コマンドを送る。
 /// </summary>
-public sealed class SpeechBridgeServer : IDisposable
+public sealed class SpeechBridgeServer : ISpeechEngine, IDisposable
 {
+    /// <summary>停止直後の確定テキストは、すぐに届く。</summary>
+    public TimeSpan FinalGrace => TimeSpan.FromSeconds(3);
+
     private readonly LogService _log;
 
     /// <summary>WebSocket 接続用のトークン。ページの中にだけ埋め込み、外には出さない。</summary>

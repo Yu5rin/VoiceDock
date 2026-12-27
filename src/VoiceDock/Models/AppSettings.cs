@@ -11,6 +11,15 @@ public enum BrowserChoice
     Chrome,
 }
 
+/// <summary>音声を認識する方式。</summary>
+public enum SpeechEngineKind
+{
+    /// <summary>ブラウザの音声認識（Web Speech API）</summary>
+    Browser,
+    /// <summary>この PC の中で動く Haas-ja（モデルのダウンロードが必要）</summary>
+    Haas,
+}
+
 /// <summary>テキストの入力方式。</summary>
 public enum InputMethod
 {
@@ -133,6 +142,9 @@ public class AppSettings
     /// 選べる値は <see cref="RecognitionLanguages"/> を参照。
     /// </summary>
     public string RecognitionLanguage { get; set; } = RecognitionLanguages.Japanese;
+
+    /// <summary>音声を認識する方式。</summary>
+    public SpeechEngineKind SpeechEngine { get; set; } = SpeechEngineKind.Browser;
 
     /// <summary>認識に使用するブラウザ（既定は Windows の既定ブラウザに追従）</summary>
     public BrowserChoice Browser { get; set; } = BrowserChoice.Auto;

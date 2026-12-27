@@ -21,13 +21,6 @@ public sealed class RecordingController : IDisposable
 {
 
     /// <summary>
-    /// 停止したあと、認識エンジンから最後の確定テキストが届くまでの猶予。
-    /// 話し終えてすぐキーを離すと確定がわずかに遅れて届くため、
-    /// ここで打ち切ると最後のひと言が丸ごと消えてしまう。
-    /// </summary>
-    private static readonly TimeSpan FinalGraceAfterStop = TimeSpan.FromSeconds(3);
-
-    /// <summary>
     /// 音声入力を止めてから（または最後に入力してから）IME を元に戻すまでの間。
     /// 送った文字を相手のアプリが読み終える前に IME を戻すと、残りの文字が IME を通って
     /// 欠けたり入れ替わったりするため、十分に待つ。停止直後に遅れて届く確定テキストも
@@ -41,7 +34,7 @@ public sealed class RecordingController : IDisposable
     private readonly LogService _log;
     private readonly SettingsService _settings;
     private readonly TextProcessor _processor;
-    private readonly SpeechBridgeServer _bridge;
+    private readonly ISpeechEngine _bridge;
     private readonly TrayIconController _tray;
     private readonly OverlayWindow _overlay;
     private readonly Dispatcher _dispatcher;
@@ -171,7 +164,7 @@ public sealed class RecordingController : IDisposable
     }
 
     public RecordingController(LogService log, SettingsService settings, TextProcessor processor,
-        SpeechBridgeServer bridge, TrayIconController tray, OverlayWindow overlay)
+        ISpeechEngine bridge, TrayIconController tray, OverlayWindow overlay)
     {
         _log = log;
         _settings = settings;
@@ -316,7 +309,10 @@ public sealed class RecordingController : IDisposable
         {
             _log.Warn("認識ブラウザが未接続のため音声入力を開始できません");
             // 起動に失敗している場合は、待っても直らないので原因と次の操作を伝える
-            if (EngineFailed?.Invoke() == true)
+            if (EngineFailed?.Invoke() == true && _settings.Current.SpeechEngine == SpeechEngineKind.Haas)
+                ToastWindow.Show("Haas のモデルを読み込めていないため、音声入力を開始できません。設定の「認識方式」を確認してください。",
+                    ToastKind.Error, onClick: () => RestartEngine?.Invoke(), actionHint: "クリックするともう一度読み込みます");
+            else if (EngineFailed?.Invoke() == true)
                 ToastWindow.Show("認識エンジンを起動できていないため、音声入力を開始できません。" +
                                  "Microsoft Edge か Google Chrome が入っているか確認してください。",
                     ToastKind.Error, onClick: () => RestartEngine?.Invoke(), actionHint: "クリックすると認識エンジンを再起動します");
@@ -361,6 +357,12 @@ public sealed class RecordingController : IDisposable
                 SendStart();
             }
         });
+    }
+
+    /// <summary>音声入力中なら止める（認識方式を切り替えるときに使う）。</summary>
+    public void Stop(string reason)
+    {
+        lock (_sync) StopListening(reason);
     }
 
     private void StopListening(string reason)
@@ -408,7 +410,8 @@ public sealed class RecordingController : IDisposable
                 {
                     ResetSilenceTimer();
                 }
-                else if (DateTime.UtcNow - _stoppedAtUtc > FinalGraceAfterStop)
+                // 話し終えてすぐキーを離すと確定が遅れて届くため、実行役ごとの猶予を置く
+                else if (DateTime.UtcNow - _stoppedAtUtc > _bridge.FinalGrace)
                 {
                     // 停止からだいぶ経ってから届いたものは、別の場面の取りこぼしとみなす
                     return;
@@ -796,6 +799,27 @@ public sealed class RecordingController : IDisposable
                         ToastWindow.Show("お使いのブラウザは音声認識に対応していません。Microsoft Edge か Google Chrome を入れてください。",
                             ToastKind.Error);
                     StopAfterFatalError("ブラウザが音声認識に対応していない");
+                    break;
+                case "haas-load":
+                    _log.Error("Haas のモデルを読み込めませんでした");
+                    SetErrorState();
+                    if (ShouldNotify(detail))
+                        ToastWindow.Show("Haas のモデルを読み込めませんでした。設定の「認識方式」で、モデルを削除してダウンロードし直してください。", ToastKind.Error);
+                    StopAfterFatalError("モデルを読み込めない");
+                    break;
+                case "haas-runtime":
+                    _log.Error("Visual C++ ランタイムが入っていないため、Haas を使えません");
+                    SetErrorState();
+                    if (ShouldNotify(detail))
+                        ToastWindow.Show("Haas を使うには「Microsoft Visual C++ 再頒布可能パッケージ（x64）」が必要です。入れてから、VoiceDock を起動し直してください。", ToastKind.Error);
+                    StopAfterFatalError("Visual C++ ランタイムが無い");
+                    break;
+                case "haas-failed":
+                    _log.Error("Haas の認識に失敗しました");
+                    SetErrorState();
+                    if (ShouldNotify(detail))
+                        ToastWindow.Show("認識に失敗しました。詳しくはログをご確認ください。", ToastKind.Error);
+                    StopAfterFatalError("認識に失敗した");
                     break;
                 case "network":
                     _log.Warn("認識でネットワークエラーが発生しました");

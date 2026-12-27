@@ -272,7 +272,32 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4,18,14,8" Focusable="False">
                     <StackPanel>
 
-                        <TextBlock Text="音声認識（Edge / Chrome）" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="認識方式" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
+
+                        <ComboBox x:Name="EngineCombo" AutomationProperties.Name="認識方式" SelectionChanged="EngineCombo_SelectionChanged"/>
+
+                        <TextBlock x:Name="EngineNote" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
+
+                        <TextBlock x:Name="ModelStatus" Style="{StaticResource SubText}" Margin="0,12,0,0"
+                                   AutomationProperties.LiveSetting="Polite"/>
+
+                        <ProgressBar x:Name="ModelProgress" Margin="0,6,0,0" Visibility="Collapsed"
+                                     AutomationProperties.Name="Haas のモデルのダウンロード"/>
+
+                        <TextBlock x:Name="ModelError" Style="{StaticResource WarnText}" Margin="0,6,0,0" Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Assertive"/>
+
+                        <Button x:Name="ModelButton" HorizontalAlignment="Left" Margin="0,8,0,0" Click="ModelButton_Click"/>
+
+                        <Expander Header="ダウンロードできないとき" Margin="0,4,0,0">
+                            <StackPanel>
+                                <TextBlock Text="会社の回線などでつながらない場合は、別の PC で配布ページのファイルを取得し、下のフォルダーに置いてください。" Style="{StaticResource SubText}"/>
+                                <TextBox x:Name="ModelManualText" IsReadOnly="True" TextWrapping="Wrap" Margin="0,8,0,0"
+                                         AutomationProperties.Name="配布ページと置き場所"/>
+                            </StackPanel>
+                        </Expander>
+
+                        <StackPanel x:Name="BrowserPanel" Margin="0,16,0,0">
 
                         <TextBlock Text="使うブラウザ" Style="{StaticResource ItemLabel}" Margin="0,0,0,6"/>
 
@@ -298,6 +323,8 @@
                             <TextBlock Text="新しい Edge / Chrome が必要です。対応していない場合や、言語パックがまだ入っていない場合は、自動でクラウドでの認識になります。" Style="{StaticResource SubText}"/>
                         </Expander>
 
+                        </StackPanel>
+
                         <Border Style="{StaticResource Divider}"/>
 
                         <TextBlock Text="記録" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
@@ -314,7 +341,7 @@
 
                         <TextBlock Text="外部との通信" Style="{StaticResource SectionTitle}" AutomationProperties.HeadingLevel="Level2"/>
 
-                        <TextBlock Text="音声の認識と、新しい版の確認だけです。使用状況は送りません" Style="{StaticResource SubText}" Margin="0,-4,0,0"/>
+                        <TextBlock Text="音声の認識、Haas のモデルのダウンロード、新しい版の確認だけです。使用状況は送りません" Style="{StaticResource SubText}" Margin="0,-4,0,0"/>
 
                         <Expander Header="通信先を見る" Margin="0,4,0,0">
                             <TextBlock x:Name="UpdateUrlText" Style="{StaticResource SubText}"/>

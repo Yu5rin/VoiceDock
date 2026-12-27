@@ -17,9 +17,9 @@
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- Linux 等の非 Windows 環境でも win 向けビルドを可能にする -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <Version>0.9.0</Version>
+    <Version>0.10.0</Version>
     <Product>VoiceDock</Product>
-    <Description>Web Speech API を用いた音声入力ツール</Description>
+    <Description>Windows 用の音声入力ツール</Description>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,12 +34,15 @@
       Edge / Chrome を確実に見つけるため。WMI の Win32_Process で起動引数を読む）
     -->
     <PackageReference Include="System.Management" Version="8.0.0" />
+    <!-- 認識方式「Haas」で使う。モデルの実行と、マイクの録音（3.x の NAudio は .NET 9 以降が必要） -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="NAudio.WinMM" Version="2.2.1" />
   </ItemGroup>
 
   <!--
-    認識エンジンは Web Speech API（ブラウザ側）に移行したため、
-    ローカル音声認識ライブラリ（Whisper.net）およびマイク録音ライブラリ（NAudio）は不要。
-    録音・認識はブラウザが行い、本体は WebSocket で結果を受け取って SendInput で流し込む。
+    既定の認識方式は Web Speech API（録音・認識はブラウザが行い、本体は WebSocket で結果を受け取る）。
+    「Haas」を選んだときだけ、本体が録音し、ダウンロードしたモデルで認識する。モデルは exe に含めない。
   -->
 
 </Project>

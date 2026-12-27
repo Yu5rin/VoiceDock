@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using VoiceDock.Models;
 using VoiceDock.Services;
+using VoiceDock.Services.Haas;
 using InputMethod = VoiceDock.Models.InputMethod;
 
 namespace VoiceDock.UI;
@@ -17,7 +18,7 @@ public partial class SettingsWindow : Window
 {
     private readonly SettingsService _settings;
     private readonly BackupService _backup;
-    private readonly SpeechBridgeServer? _bridge;
+    private readonly ISpeechEngine? _bridge;
     private readonly SettingsHost _host;
     private bool _initializing = true;
 
@@ -52,7 +53,7 @@ public partial class SettingsWindow : Window
     /// <summary>実際の状態（ホットキー・ブラウザ・認識の方式）を映し直すタイマー。</summary>
     private readonly DispatcherTimer _statusTimer;
 
-    public SettingsWindow(SettingsService settings, BackupService backup, SpeechBridgeServer? bridge, SettingsHost host)
+    public SettingsWindow(SettingsService settings, BackupService backup, ISpeechEngine? bridge, SettingsHost host)
     {
         InitializeComponent();
         WindowBehavior.Attach(this, "Settings", closeOnEscape: false);   // Esc は「閉じる」ボタン（IsCancel）が受ける
@@ -75,7 +76,11 @@ public partial class SettingsWindow : Window
         {
             bridge.MicrophonesReported += OnMicrophonesReported;
             Closed += (_, _) => bridge.MicrophonesReported -= OnMicrophonesReported;
-            if (bridge.IsConnected) _ = bridge.RequestMicrophonesAsync();
+            if (bridge.IsConnected)
+            {
+                _micListEngine = settings.Current.SpeechEngine;
+                _ = bridge.RequestMicrophonesAsync();
+            }
         }
 
         HotkeyBox.Text = HotkeySpec.Display(settings.Current.Hotkey);
@@ -128,6 +133,11 @@ public partial class SettingsWindow : Window
         LanguageCombo.SelectedIndex = Math.Max(0,
             RecognitionLanguages.All.ToList().FindIndex(l => l.Code == settings.Current.RecognitionLanguage));
 
+        EngineCombo.Items.Add("ブラウザ（Edge / Chrome の音声認識）");
+        EngineCombo.Items.Add("Haas（この PC の中で認識。日本語のみ）");
+        EngineCombo.SelectedIndex = settings.Current.SpeechEngine == SpeechEngineKind.Haas ? 1 : 0;
+        ModelManualText.Text = $"配布ページ: {HaasModelStore.SourcePage}\n置き場所: {host.Installer.Store.Directory}";
+
         BrowserCombo.Items.Add("既定のブラウザに合わせる");
         BrowserCombo.Items.Add("Microsoft Edge");
         BrowserCombo.Items.Add("Google Chrome");
@@ -170,6 +180,8 @@ public partial class SettingsWindow : Window
         };
         // どこへ通信するのかが利用者から見えるようにする
         UpdateUrlText.Text = "・音声の認識: ブラウザの音声認識サービス（この PC の中での認識に切り替えられます）\n" +
+                             "　Haas を選んでいる間は、音声を外部へ送りません\n" +
+                             $"・Haas のモデルのダウンロード（選んだときだけ）: {HaasModelStore.SourcePage}\n" +
                              $"・新しい版の確認とダウンロード: {settings.Current.UpdateApiUrl}";
 
         DataFolderText.Text = AppPaths.Root + (AppPaths.IsPortable
@@ -234,6 +246,14 @@ public partial class SettingsWindow : Window
     {
         var s = _settings.Current;
         bool japanese = s.RecognitionLanguage == RecognitionLanguages.Japanese;
+
+        bool haas = s.SpeechEngine == SpeechEngineKind.Haas;
+        SetVisible(BrowserPanel, !haas);
+        LanguageCombo.IsEnabled = !haas;
+        QuestionCheck.IsEnabled = !haas;   // 声の高さは認識用ブラウザのページで調べている
+        EngineNote.Text = haas
+            ? "音声は外部へ送りません。ブラウザも起動しません。メモリを約 1GB 使います"
+            : "Haas は音声を外部へ送らずに認識します。使うには、モデル（約 690MB）のダウンロードが必要です";
 
         UndoOptions.IsEnabled = s.UndoEnabled;
         UndoHotkeyLabel.Opacity = s.UndoEnabled ? 1 : 0.5;
@@ -328,6 +348,7 @@ public partial class SettingsWindow : Window
             [nameof(AppSettings.VoiceCommandsEnabled)] = "音声コマンド",
             [nameof(AppSettings.KeyCommandsEnabled)] = "キー操作の言葉",
             [nameof(AppSettings.SnippetsEnabled)] = "定型文を使うか",
+            [nameof(AppSettings.SpeechEngine)] = "認識方式",
             [nameof(AppSettings.Browser)] = "使うブラウザ",
             [nameof(AppSettings.PreferLocalRecognition)] = "この PC の中での認識",
             [nameof(AppSettings.LogRecognitionText)] = "ログへの記録",
@@ -445,6 +466,13 @@ public partial class SettingsWindow : Window
             : status.BrowserName == null ? "いま使っているブラウザ: なし"
             : wanted != null && wanted != status.BrowserName ? $"{wanted} が見つからないため、{status.BrowserName} を使っています"
             : $"いま使っているブラウザ: {status.BrowserName}");
+        // 認識方式を切り替えたら、その方式から見えるマイクの一覧に入れ替える
+        if (_bridge is { IsConnected: true } && _micListEngine != s.SpeechEngine)
+        {
+            _micListEngine = s.SpeechEngine;
+            _ = _bridge.RequestMicrophonesAsync();
+        }
+        UpdateModelState(s);
         UpdateMicWarning();
         UpdateReadyState(s, status);
 
@@ -478,6 +506,11 @@ public partial class SettingsWindow : Window
     {
         var problems = new List<(string Text, int Tab, FrameworkElement Target)>();
         bool ready = !status.Restarting && !status.EngineFailed && _bridge is { IsConnected: true };
+        bool haas = s.SpeechEngine == SpeechEngineKind.Haas;
+        var engineName = haas ? "Haas" : "音声認識（Edge / Chrome）";
+        if (haas && status.EngineFailed)
+            problems.Add((_host.Installer.Store.IsInstalled ? HaasEngine.RuntimeMissing ? "使えません: Visual C++ 再頒布可能パッケージ（x64）が必要です" : "使えません: Haas のモデルを読み込めません"
+                : "使えません: Haas のモデルがありません", PrivacyTab, ModelButton));
         if (ready)
         {
             var micError = _bridge?.LastMicError;
@@ -491,15 +524,15 @@ public partial class SettingsWindow : Window
                 problems.Add(("話せますが、選んだマイクが見つからないため、既定のマイクを使います", VoiceTab, MicCombo));
             if (s.UndoEnabled && !status.UndoHotkeyRegistered && _capturing == null)
                 problems.Add(("話せますが、取り消しのホットキーが使えません", InputTab, UndoHotkeyChangeButton));
-            if (s.PreferLocalRecognition && _bridge?.LastRecognitionMode is "downloading" or "unsupported")
+            if (!haas && s.PreferLocalRecognition && _bridge?.LastRecognitionMode is "downloading" or "unsupported")
                 problems.Add(("話せますが、音声はクラウドへ送られています", PrivacyTab, LocalRecognitionCheck));
         }
 
         var key = HotkeySpec.Display(s.Hotkey);
         var before = ReadyText.Text;
-        SetText(ReadyText, status.Restarting ? "音声認識（Edge / Chrome）を準備しています…"
-            : status.EngineFailed ? "使えません: 音声認識（Edge / Chrome）を起動できていません"
-            : !ready ? "音声認識（Edge / Chrome）を準備しています…"
+        SetText(ReadyText, status.Restarting ? $"{engineName}を準備しています…"
+            : status.EngineFailed && !haas ? "使えません: 音声認識（Edge / Chrome）を起動できていません"
+            : !ready && !status.EngineFailed ? $"{engineName}を準備しています…"
             : problems.Count > 0 ? problems[0].Text + (problems.Count > 1 ? $"（ほか {problems.Count - 1} 件）" : "")
             : s.HotkeyMode == HotkeyMode.PushToTalk ? $"話せます。{key} を押している間、音声入力します"
             : $"話せます。{key} で音声入力を始めます");
@@ -569,6 +602,79 @@ public partial class SettingsWindow : Window
         {
             UIElementAutomationPeer.CreatePeerForElement(block)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
+    }
+
+    /// <summary>マイクの一覧を最後に頼んだ認識方式。</summary>
+    private SpeechEngineKind? _micListEngine;
+
+    /// <summary>Haas のモデルの状態（あるか、ダウンロードの進み具合）を映す。</summary>
+    private void UpdateModelState(AppSettings s)
+    {
+        var installer = _host.Installer;
+        bool installed = installer.Store.IsInstalled;
+        const double mb = 1_000_000;
+        if (installer.IsDownloading)
+        {
+            var p = installer.Progress;
+            ModelProgress.Maximum = Math.Max(1, p.Total);
+            ModelProgress.Value = p.Received;
+            // 毎秒変わる数字は、読み上げソフトには知らせない
+            SetText(ModelStatus, $"Haas のモデルをダウンロードしています… {p.Received / mb:F0} / {p.Total / mb:F0} MB" +
+                                 (installer.SwitchWhenDone ? "（終わると Haas に切り替わります）" : ""));
+        }
+        else
+        {
+            SetText(ModelStatus, installed ? $"Haas のモデル: 入っています（{HaasModelStore.TotalBytes / mb:F0} MB）" : "Haas のモデル: 入っていません");
+        }
+        SetVisible(ModelProgress, installer.IsDownloading);
+        if (installer.Error != null) SetText(ModelError, $"ダウンロードできませんでした。{installer.Error}もう一度押すと、続きから始めます。");
+        SetVisible(ModelError, installer.Error != null && !installer.IsDownloading && !installed);
+        var label = installer.IsDownloading ? "ダウンロードを中止" : installed ? "モデルを削除…" : "モデルをダウンロード";
+        if (!Equals(ModelButton.Content, label)) ModelButton.Content = label;
+
+        // ダウンロードが終わって切り替わったときや、削除で戻ったときに、選択を合わせる
+        int index = s.SpeechEngine == SpeechEngineKind.Haas ? 1 : 0;
+        if (EngineCombo.SelectedIndex == index || EngineCombo.IsDropDownOpen) return;
+        bool before = _initializing;
+        _initializing = true;
+        EngineCombo.SelectedIndex = index;
+        _initializing = before;
+    }
+
+    private void EngineCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializing) return;
+        var kind = EngineCombo.SelectedIndex == 1 ? SpeechEngineKind.Haas : SpeechEngineKind.Browser;
+        if (kind == _settings.Current.SpeechEngine) return;
+        if (kind == SpeechEngineKind.Browser || _host.Installer.Store.IsInstalled)
+        {
+            _settings.Update(s => s.SpeechEngine = kind);
+            return;
+        }
+        // 一覧が閉じてから確認を出す
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_host.Installer.IsDownloading || MessageDialog.Show(this, "Haas のモデルのダウンロード",
+                    "Haas を使うには、モデル（約 690MB）を Hugging Face からダウンロードします。\n" +
+                    "終わると自動で Haas に切り替わります。それまでは、いまの方式で音声入力できます。",
+                    MessageDialogKind.Info, "ダウンロードする", "キャンセル"))
+                _host.Installer.Start(switchWhenDone: true);
+            RefreshStatus();
+        }, DispatcherPriority.Background);
+    }
+
+    private void ModelButton_Click(object sender, RoutedEventArgs e)
+    {
+        var installer = _host.Installer;
+        if (installer.IsDownloading) installer.Cancel();
+        else if (!installer.Store.IsInstalled) installer.Start(switchWhenDone: false);
+        else if (MessageDialog.Show(this, "Haas のモデルの削除",
+                     "Haas のモデルを削除します。もう一度使うには、ダウンロードし直す必要があります。" +
+                     (_settings.Current.SpeechEngine == SpeechEngineKind.Haas
+                         ? "\n認識方式は「ブラウザ」に戻り、音声はブラウザの音声認識サービスへ送られるようになります。" : ""),
+                     MessageDialogKind.Danger, "削除する", "キャンセル"))
+            _host.DeleteModel();
+        RefreshStatus();
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
@@ -748,13 +854,19 @@ public partial class SettingsWindow : Window
                 if (index < 0 && s.MicrophoneLabel.Length > 0)
                 {
                     index = _micChoices.FindIndex(d => d.Id.Length > 0 && d.Label == s.MicrophoneLabel);
+                    // ブラウザは名前の後ろに「(046d:0825)」のような番号を付けることがある
+                    if (index < 0)
+                        index = _micChoices.FindIndex(d => d.Id.Length > 0 && d.Label.Length > 0 &&
+                            (d.Label.StartsWith(s.MicrophoneLabel + " (", StringComparison.Ordinal) ||
+                             s.MicrophoneLabel.StartsWith(d.Label + " (", StringComparison.Ordinal)));
                     if (index > 0)
                     {
                         var found = _micChoices[index];
                         // 装置 ID の追いかけは利用者の変更ではないため、「開いたときの状態」も合わせて書き換える
-                        if (_opened.MicrophoneLabel == found.Label)
+                        if (_opened.MicrophoneLabel == s.MicrophoneLabel)
                         {
                             _opened.MicrophoneDeviceId = found.Id;
+                            _opened.MicrophoneLabel = found.Label;
                             _openedKey = ComparisonKey(_opened);
                         }
                         _settings.Update(x => { x.MicrophoneDeviceId = found.Id; x.MicrophoneLabel = found.Label; });
@@ -797,6 +909,11 @@ public partial class SettingsWindow : Window
 
     private void RefreshMic_Click(object sender, RoutedEventArgs e)
     {
+        if (_bridge is not { IsConnected: true } && _settings.Current.SpeechEngine == SpeechEngineKind.Haas)
+        {
+            ToastWindow.Show("Haas の準備ができていません。画面上部の表示を確かめてから、もう一度押してください。");
+            return;
+        }
         if (_bridge is not { IsConnected: true })
         {
             ToastWindow.Show(_host.GetStatus().EngineFailed

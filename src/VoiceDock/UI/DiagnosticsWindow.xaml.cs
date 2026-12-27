@@ -20,7 +20,7 @@ public partial class DiagnosticsWindow : Window
     private const string TestText = "VoiceDock のテスト入力です。123 ABC";
 
     private readonly SettingsService _settings;
-    private readonly SpeechBridgeServer? _bridge;
+    private readonly ISpeechEngine? _bridge;
     private readonly BrowserLauncher? _browser;
     private readonly HotkeyManager? _hotkey;
     private readonly RecordingController _controller;
@@ -45,7 +45,7 @@ public partial class DiagnosticsWindow : Window
 
     private DispatcherTimer? _countdown;
 
-    public DiagnosticsWindow(SettingsService settings, SpeechBridgeServer? bridge, BrowserLauncher? browser,
+    public DiagnosticsWindow(SettingsService settings, ISpeechEngine? bridge, BrowserLauncher? browser,
         HotkeyManager? hotkey, RecordingController controller, Action showLog,
         Action openMicSettings, Action<string> openAppRules)
     {
@@ -83,8 +83,12 @@ public partial class DiagnosticsWindow : Window
         AddStatus("認識エンジン",
             connected ? "つながっています" : "つながっていません（起動直後なら数秒待って［最新の状態にする］。続くときは、トレイメニューの「トラブル解決 → 認識エンジンを再起動」）",
             connected);
-        AddStatus("認識用ブラウザ", _browser?.LaunchedBrowserName ?? "起動していません",
-            _browser?.LaunchedBrowserName != null ? null : false);
+        bool haas = s.SpeechEngine == SpeechEngineKind.Haas;
+        AddStatus("認識方式", haas ? "Haas（この PC の中）" : "ブラウザ", null);
+        // Haas では認識用ブラウザを使わない
+        if (!haas)
+            AddStatus("認識用ブラウザ", _browser?.LaunchedBrowserName ?? "起動していません",
+                _browser?.LaunchedBrowserName != null ? null : false);
 
         if (_bridge?.LastRecognitionError is { } error)
             AddStatus("直近の認識エラー", $"{RecognitionErrorLabel(error.Detail)}（{error.At:H:mm}）", false);
@@ -96,7 +100,7 @@ public partial class DiagnosticsWindow : Window
         AddStatus("設定で選んだマイク",
             s.MicrophoneDeviceId.Length > 0 ? s.MicrophoneLabel : "Windows の既定のマイク", null);
         AddStatus("認識言語",
-            RecognitionLanguages.LabelOf(s.RecognitionLanguage) + (s.PreferLocalRecognition ? "（できるだけ、この PC の中で認識）" : ""), null);
+            RecognitionLanguages.LabelOf(s.RecognitionLanguage) + (!haas && s.PreferLocalRecognition ? "（できるだけ、この PC の中で認識）" : ""), null);
 
         var mode = s.HotkeyMode == HotkeyMode.PushToTalk ? "押している間だけ" : "押すたびに開始・停止";
         bool recordOk = _hotkey?.IsRecordRegistered == true;
@@ -134,6 +138,8 @@ public partial class DiagnosticsWindow : Window
     {
         "not-allowed" or "service-not-allowed" => "マイクの使用が許可されていません。Windows のマイク設定を確認してください",
         "audio-capture" => "マイクから音を取り込めません。接続と、選んでいるマイクを確認してください",
+        "haas-runtime" => "Microsoft Visual C++ 再頒布可能パッケージ（x64）が入っていません。入れてから VoiceDock を起動し直してください",
+        "haas-load" => "Haas のモデルを読み込めません。設定の「認識方式」で、モデルを削除してダウンロードし直してください",
         "network" => "認識サービスと通信できません。ネットワークの接続を確認してください",
         "language-not-supported" => "選んだ認識言語に対応していません。設定で認識言語を変えてください",
         "speech-unsupported" => "認識用ブラウザが音声認識に対応していません。Edge か Chrome を使ってください",

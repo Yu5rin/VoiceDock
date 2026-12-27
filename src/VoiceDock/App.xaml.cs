@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Threading;
 using VoiceDock.Models;
 using VoiceDock.Services;
+using VoiceDock.Services.Haas;
 using VoiceDock.UI;
 
 namespace VoiceDock;
@@ -18,6 +19,12 @@ public partial class App : Application
     private SnippetService? _snippets;
     private UpdateService? _updater;
     private SpeechBridgeServer? _bridge;
+    private bool _bridgeStarted;
+    private SpeechEngineRouter? _speech;
+    private SpeechEngineKind _activeEngine;
+    private HaasModelStore? _haasStore;
+    private HaasEngine? _haas;
+    private HaasInstaller? _installer;
     private BrowserLauncher? _browser;
     private HotkeyManager? _hotkey;
     private TrayIconController? _tray;
@@ -75,8 +82,15 @@ public partial class App : Application
     /// <summary>認識用ブラウザや認識ブリッジの起動に失敗したままか。</summary>
     private bool _launchFailed;
 
-    private bool IsEngineFailed() => _restarting == 0 && _bridge is not { IsConnected: true } &&
-                                     (_launchFailed || _browser == null || _browser.GaveUp);
+    private bool IsEngineFailed() => _restarting == 0 && _speech is not { IsConnected: true } &&
+        (_activeEngine == SpeechEngineKind.Haas
+            ? _haas is { LoadFailed: true } || _haasStore is { IsInstalled: false }
+            : _launchFailed || _browser == null || _browser.GaveUp);
+
+    /// <summary>設定画面に「使えません」と出すか。</summary>
+    private bool IsEngineUnavailable() => _activeEngine == SpeechEngineKind.Haas
+        ? IsEngineFailed()
+        : _browser == null || _browser.GaveUp || _browser.LaunchedBrowserName == null;
 
     /// <summary>認識用ブラウザを起動し直している最中の数（設定画面の表示に使う）。</summary>
     private int _restarting;
@@ -260,7 +274,15 @@ public partial class App : Application
 
         // 認識ブリッジ（ローカルサーバー）を起動し、認識用ブラウザ(Edge)を裏で立ち上げる
         _bridge = new SpeechBridgeServer(_log);
-        _bridge.Ready += () => Dispatcher.BeginInvoke(() =>
+        _haasStore = new HaasModelStore(AppPaths.Root);
+        _haas = new HaasEngine(_log, _settings, _haasStore);
+        _installer = new HaasInstaller(_log, _haasStore);
+        _installer.Completed += OnModelDownloaded;
+        _activeEngine = _settings.Current.SpeechEngine;
+        _speech = _activeEngine == SpeechEngineKind.Haas
+            ? new SpeechEngineRouter(_haas, _bridge)
+            : new SpeechEngineRouter(_bridge, _haas);
+        _speech.Ready += () => Dispatcher.BeginInvoke(() =>
         {
             _log!.Info("認識エンジンの準備が完了しました");
             // 起動直後は認識できないため、準備が整ったことをトレイに反映する
@@ -268,48 +290,26 @@ public partial class App : Application
             _controller?.RefreshTrayState();
         });
         // 選んだマイクが見つからないときは、既定のマイクで続けていることを知らせる
-        _bridge.SelectedMicrophoneUnavailable += label => Dispatcher.BeginInvoke(() =>
+        _speech.SelectedMicrophoneUnavailable += label => Dispatcher.BeginInvoke(() =>
         {
             _log!.Warn($"選んだマイク（{label}）が見つからないため、Windows の既定のマイクで認識します");
             ToastWindow.Show($"選んだマイク{(label.Length > 0 ? $"「{label}」" : "")}が見つからないため、Windows の既定のマイクで認識しています。",
                 ToastKind.Warning);
         });
         // 使用中のマイクを記録し、途中で切り替わったら知らせる
-        _bridge.MicrophoneChanged += (previous, current) => Dispatcher.BeginInvoke(() =>
+        _speech.MicrophoneChanged += (previous, current) => Dispatcher.BeginInvoke(() =>
         {
             _log!.Info($"使用中のマイク: {current}");
             if (previous != null)
                 ToastWindow.Show($"マイクが「{current}」に切り替わりました。");
         });
 
-        try
-        {
-            _bridge.Start();
-            _browser = new BrowserLauncher(_log, _settings);
-            _browser.KillOrphanedBrowser();
-            _launchedChoice = _settings.Current.Browser;
-            // 起動してからつながるまでの間は、監視が「落ちた」と見なさないようにする
-            // （起動の遅い PC では、起動途中のブラウザを監視が終了させてしまっていた）
-            _lastRelaunchUtc = DateTime.UtcNow;
-            if (!_browser.Launch(_bridge.IssuePageUrl))
-            {
-                _launchFailed = true;
-                _tray.SetState(TrayState.Error);
-                ToastWindow.Show("認識用ブラウザが見つからず、音声認識を利用できません。" +
-                                 "Microsoft Edge か Google Chrome を入れて、VoiceDock を起動し直してください。",
-                    ToastKind.Error, onClick: ShowSettings, actionHint: "クリックすると設定を開きます");
-            }
-        }
-        catch (Exception ex)
-        {
-            _log.Error($"認識ブリッジの初期化に失敗しました: {ex.Message}");
-            _launchFailed = true;
-            _tray.SetState(TrayState.Error);
-            ToastWindow.Show($"認識エンジンを開始できませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
-        }
+        // ブラウザ方式のときだけ認識用ブラウザを起動する。Haas のときに起動すると、使わないのにマイクや通信が動きうる
+        if (_activeEngine == SpeechEngineKind.Browser) StartBrowserEngine();
+        else StartHaasEngine();
 
         var processor = new TextProcessor(_settings, _dictionary, _snippets);
-        _controller = new RecordingController(_log, _settings, processor, _bridge, _tray, _overlay);
+        _controller = new RecordingController(_log, _settings, processor, _speech, _tray, _overlay);
         _controller.ListeningChanged += listening => _tray!.SetListening(listening);
         _tray.RecordToggleRequested += target => _controller!.ToggleFromMenu(target);
         _controller.EngineFailed = IsEngineFailed;
@@ -318,7 +318,7 @@ public partial class App : Application
         _controller.RefreshTrayState();
         // メニューを開いた時点で入力先は前面でなくなっているため、入力したウィンドウへ戻してから取り消す
         _tray.UndoRequested += () => _controller!.UndoLastInjection("トレイメニュー", reactivateTarget: true);
-        _tray.CanStart = () => _bridge is { IsConnected: true };
+        _tray.CanStart = () => _speech is { IsConnected: true };
         _tray.CanUndo = () => _controller is { CanUndo: true };
         _tray.HasHistory = () => _controller is { History.Count: > 0 };
         UpdateTrayHotkeys(_settings.Current);
@@ -331,12 +331,21 @@ public partial class App : Application
         _tray.LanguageSelected += code =>
         {
             if (_settings.Current.RecognitionLanguage == code) return;
+            if (_settings.Current.SpeechEngine == SpeechEngineKind.Haas)
+            {
+                _tray!.SetLanguage(_settings.Current.RecognitionLanguage);
+                ToastWindow.Show("Haas は日本語だけに対応しています。ほかの言語を使うには、設定の「認識方式」をブラウザに変えてください。", ToastKind.Warning);
+                return;
+            }
             _settings.Update(s => s.RecognitionLanguage = code);
             ToastWindow.Show($"認識言語を{RecognitionLanguages.LabelOf(code)}に切り替えました。");
         };
+        KeepLanguageSupported(_settings.Current);
         _settings.Changed += s => Dispatcher.BeginInvoke(() =>
         {
-            _tray?.SetLanguage(s.RecognitionLanguage);
+            SwitchEngine(_settings.Current.SpeechEngine);
+            KeepLanguageSupported(_settings.Current);
+            _tray?.SetLanguage(_settings.Current.RecognitionLanguage);
             UpdateTrayHotkeys(s);
         });
 
@@ -347,9 +356,9 @@ public partial class App : Application
         };
         _watchdog.Tick += (_, _) =>
         {
-            if (_browser == null || _bridge == null) return;
             // 切断や起動の失敗を、トレイの表示に反映する
             _controller?.RefreshTrayState();
+            if (_browser == null || _bridge == null) return;
 
             // 生きているかどうかは、プロセスの有無ではなく認識ブリッジへの接続で判断する。
             //
@@ -438,7 +447,7 @@ public partial class App : Application
         {
             var key = HotkeySpec.Display(_settings.Current.Hotkey);
             const string where = "設定は、画面右下（タスクトレイ）のマイクのアイコンをクリックして開けます。";
-            bool engineOk = !_launchFailed;
+            bool engineOk = !IsEngineFailed();
             bool hotkeyOk = _hotkey.IsRecordRegistered;
             var guide = !engineOk
                 ? "VoiceDock へようこそ。このままでは音声入力を使えません。Microsoft Edge か Google Chrome を入れて、" +
@@ -627,7 +636,8 @@ public partial class App : Application
             _controller.IsListening,
             DateTime.UtcNow - _controller.LastUsedUtc,
             UserIdle.SinceLastInput(),
-            windowOpen);
+            // モデルのダウンロード中も、途切れさせないよう待つ
+            windowOpen || _installer is { IsDownloading: true });
         if (reason != null) return;
 
         _idleUpdateTimer?.Stop();
@@ -815,6 +825,117 @@ public partial class App : Application
         if (_browser != null && s.Browser != _launchedChoice) RestartBrowser(announce: false);
     }
 
+    /// <summary>認識用ブリッジと認識用ブラウザを起動する。</summary>
+    private void StartBrowserEngine()
+    {
+        try
+        {
+            if (!_bridgeStarted)
+            {
+                _bridge!.Start();
+                _bridgeStarted = true;
+            }
+            _browser = new BrowserLauncher(_log!, _settings!);
+            _browser.KillOrphanedBrowser();
+            _launchedChoice = _settings!.Current.Browser;
+            // 起動してからつながるまでの間は、監視が「落ちた」と見なさないようにする
+            // （起動の遅い PC では、起動途中のブラウザを監視が終了させてしまっていた）
+            _lastRelaunchUtc = DateTime.UtcNow;
+            _launchFailed = false;
+            _gaveUpNotified = false;
+            if (!_browser.Launch(_bridge!.IssuePageUrl))
+            {
+                _launchFailed = true;
+                _tray!.SetState(TrayState.Error);
+                ToastWindow.Show("認識用ブラウザが見つからず、音声認識を利用できません。" +
+                                 "Microsoft Edge か Google Chrome を入れて、VoiceDock を起動し直してください。",
+                    ToastKind.Error, onClick: ShowSettings, actionHint: "クリックすると設定を開きます");
+            }
+        }
+        catch (Exception ex)
+        {
+            _log!.Error($"認識ブリッジの初期化に失敗しました: {ex.Message}");
+            _launchFailed = true;
+            _tray!.SetState(TrayState.Error);
+            ToastWindow.Show($"認識エンジンを開始できませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+        }
+    }
+
+    private void StartHaasEngine()
+    {
+        if (!_haasStore!.IsInstalled)
+        {
+            // ブラウザ認識へは勝手に切り替えない（音声が PC の外に出ることになるため）
+            ToastWindow.Show("Haas のモデルがありません。設定の「認識方式」からダウンロードしてください。",
+                ToastKind.Error, onClick: ShowSettings, actionHint: "クリックすると設定を開きます");
+            return;
+        }
+        _haas!.Load();
+    }
+
+    /// <summary>設定で認識方式が変わっていたら、実行役を入れ替える。</summary>
+    private async void SwitchEngine(SpeechEngineKind kind)
+    {
+        if (kind == _activeEngine || _speech == null) return;
+        _activeEngine = kind;
+        _controller?.Stop("認識方式の切り替え");
+        _log?.Info($"認識方式を切り替えます: {(kind == SpeechEngineKind.Haas ? "Haas" : "ブラウザ")}");
+        if (kind == SpeechEngineKind.Haas)
+        {
+            _speech.Active = _haas!;
+            var browser = _browser;
+            _browser = null;
+            _launchFailed = false;
+            StartHaasEngine();
+            _controller?.RefreshTrayState();
+            if (browser != null) await Task.Run(browser.Dispose);
+        }
+        else
+        {
+            _speech.Active = _bridge!;
+            await _haas!.UnloadAsync();
+            // 待っている間に、もう一度切り替えられていたら何もしない
+            if (_activeEngine != SpeechEngineKind.Browser || _browser != null) return;
+            StartBrowserEngine();
+            _controller?.RefreshTrayState();
+        }
+    }
+
+    /// <summary>Haas で使える言語は日本語だけ。</summary>
+    private void KeepLanguageSupported(AppSettings s)
+    {
+        if (s.SpeechEngine != SpeechEngineKind.Haas || s.RecognitionLanguage == RecognitionLanguages.Japanese) return;
+        _settings!.Update(x => x.RecognitionLanguage = RecognitionLanguages.Japanese);
+        ToastWindow.Show("Haas は日本語だけに対応しているため、認識言語を日本語にしました。", ToastKind.Warning);
+    }
+
+    private void OnModelDownloaded(bool switchNow)
+    {
+        ToastWindow.Show("Haas のモデルのダウンロードが終わりました。");
+        if (switchNow && _settings!.Current.SpeechEngine != SpeechEngineKind.Haas)
+            _settings.Update(s => s.SpeechEngine = SpeechEngineKind.Haas);
+        else if (_activeEngine == SpeechEngineKind.Haas)
+            _haas!.Load();
+    }
+
+    /// <summary>モデルを削除する。使っている場合は、先にブラウザ方式へ戻す。</summary>
+    private async void DeleteModel()
+    {
+        try
+        {
+            if (_settings!.Current.SpeechEngine == SpeechEngineKind.Haas)
+                _settings.Update(s => s.SpeechEngine = SpeechEngineKind.Browser);
+            await _haas!.UnloadAsync();
+            _haasStore!.Delete();
+            _log?.Info("Haas のモデルを削除しました");
+        }
+        catch (Exception ex)
+        {
+            _log?.Warn($"Haas のモデルを削除できませんでした: {ex}");
+            ToastWindow.Show($"モデルを削除できませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
+        }
+    }
+
     /// <summary>設定画面からのホットキー変更。衝突時は元のホットキーへ復元し false を返す。</summary>
     private bool ApplyHotkey(HotkeySpec spec)
     {
@@ -855,7 +976,7 @@ public partial class App : Application
             BringToFront(_settingsWindow);
             return;
         }
-        _settingsWindow = new SettingsWindow(_settings, _backup!, _bridge, new SettingsHost
+        _settingsWindow = new SettingsWindow(_settings, _backup!, _speech, new SettingsHost
         {
             ApplyHotkey = ApplyHotkey,
             ApplyUndoHotkey = ApplyUndoHotkey,
@@ -864,8 +985,10 @@ public partial class App : Application
                 _hotkey?.IsRecordRegistered == true,
                 _hotkey?.IsUndoRegistered == true,
                 _browser?.LaunchedBrowserName,
-                _browser == null || _browser.GaveUp || _browser.LaunchedBrowserName == null,
+                IsEngineUnavailable(),
                 _restarting > 0),
+            Installer = _installer!,
+            DeleteModel = DeleteModel,
             OpenDictionary = ShowDictionary,
             OpenSnippets = ShowSnippets,
             OpenAppRules = ShowAppRules,
@@ -937,6 +1060,13 @@ public partial class App : Application
 
     private async void RestartBrowser(bool announce)
     {
+        if (_activeEngine == SpeechEngineKind.Haas)
+        {
+            _controller?.Stop("認識エンジンの再起動");
+            await _haas!.UnloadAsync();
+            StartHaasEngine();
+            return;
+        }
         if (_browser == null)
         {
             ToastWindow.Show("認識エンジンが起動していないため、VoiceDock を再起動してください。", ToastKind.Error);
@@ -1103,7 +1233,7 @@ public partial class App : Application
             BringToFront(_diagnosticsWindow);
             return;
         }
-        _diagnosticsWindow = new DiagnosticsWindow(_settings, _bridge, _browser, _hotkey, _controller, ShowLog,
+        _diagnosticsWindow = new DiagnosticsWindow(_settings, _speech, _browser, _hotkey, _controller, ShowLog,
             ShowMicrophoneSettings, ShowAppRulesFor);
         _diagnosticsWindow.Show();
         _diagnosticsWindow.Activate();
@@ -1179,6 +1309,8 @@ public partial class App : Application
         _hotkey?.Dispose();
         _tray?.Dispose();
         _browser?.Dispose();
+        _installer?.Cancel();
+        _haas?.Dispose();
         _bridge?.Dispose();
         _instanceGuard?.Dispose();
         base.OnExit(e);

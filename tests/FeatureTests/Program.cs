@@ -171,6 +171,48 @@ Check("辞書: 読めないときは保存せず、失敗を返す",
     && File.ReadAllText(AppPaths.DictionaryFile) == "こわれた内容");
 File.WriteAllText(AppPaths.DictionaryFile, dictionaryJson);
 
+// ── Haas（この PC の中での認識）──
+Check("認識方式: 既定はブラウザ", new AppSettings().SpeechEngine == SpeechEngineKind.Browser);
+{
+    var finals = new List<string>();
+    var drafts = new List<string>();
+    var live = new VoiceDock.Services.Haas.HaasLiveSession(a => $"{a.Length / 16000.0:F1}", finals.Add, drafts.Add);
+    float[] Tone(double seconds) => Enumerable.Range(0, (int)(seconds * 16000)).Select(i => 0.2f * MathF.Sin(i * 0.1f)).ToArray();
+    void Feed(float[] audio)
+    {
+        for (int i = 0; i < audio.Length; i += 800)
+        {
+            live.Push(audio.AsSpan(i, Math.Min(800, audio.Length - i)));
+            while (live.Step()) { }
+        }
+    }
+    Feed(new float[16000 * 3]);
+    live.Flush();
+    Check("Haas: 無音だけなら何も出さない", finals.Count == 0 && drafts.Count == 0, $"{finals.Count}/{drafts.Count}");
+    Feed(Tone(3)); Feed(new float[16000 * 2]);
+    Check("Haas: 無音で区切って確定する", finals.Count == 1 && drafts.Count >= 1, $"{finals.Count}/{drafts.Count}");
+    Feed(Tone(2));
+    live.Flush();
+    Check("Haas: 止めたときに残りを確定する", finals.Count == 2, $"{finals.Count}");
+    // 声が途切れた時点で読んでおき、確定のときに読み直さない（入力までの待ちを短くするため）
+    int reads = 0, readsAtDraft = 0;
+    var early = new VoiceDock.Services.Haas.HaasLiveSession(_ => { reads++; return "x"; }, _ => { }, _ => readsAtDraft = reads);
+    early.Push(Tone(3)); while (early.Step()) { }
+    for (int i = 0; i < 20; i++) { early.Push(new float[800]); while (early.Step()) { } }
+    Check("Haas: 先に読んだ文章で確定し、読み直さない", reads == readsAtDraft && reads == 2, $"{reads}/{readsAtDraft}");
+    Feed(Tone(20)); live.Flush();
+    Check("Haas: 話し続けても上限で区切る", finals.Count >= 4, $"{finals.Count}");
+}
+{
+    var store = new VoiceDock.Services.Haas.HaasModelStore(Path.Combine(home, "haas"));
+    Check("Haas: モデルが無ければ未導入", !store.IsInstalled);
+    Directory.CreateDirectory(store.Directory);
+    File.WriteAllText(Path.Combine(store.Directory, "config.json"), "x");
+    Check("Haas: 大きさの違うファイルは導入済みとみなさない", !store.IsInstalled);
+    store.Delete();
+    Check("Haas: 削除できる", !Directory.Exists(store.Directory));
+}
+
 // ── 一時的に読めないファイル ──
 var busy = Path.Combine(home, "busy.json");
 SafeFile.WriteAllText(busy, "old"); SafeFile.WriteAllText(busy, "new");

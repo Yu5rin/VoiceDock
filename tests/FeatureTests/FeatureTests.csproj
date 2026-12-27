@@ -16,7 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(Src)/Models/AppSettings.cs;$(Src)/Models/DictionaryEntry.cs;$(Src)/Models/SnippetEntry.cs;$(Src)/Models/RecognitionLanguages.cs" />
-    <Compile Include="$(Src)/Services/SettingsService.cs;$(Src)/Services/DictionaryService.cs;$(Src)/Services/SnippetService.cs;$(Src)/Services/KanaNormalizer.cs;$(Src)/Services/Csv.cs;$(Src)/Services/SafeFile.cs;$(Src)/Services/AppPaths.cs;$(Src)/Services/LogService.cs;$(Src)/Services/UserMessage.cs;$(Src)/Services/UpdateService.cs;$(Src)/Services/BackupService.cs;$(Src)/Services/TextProcessor.cs;$(Src)/Services/UndoneTracker.cs;$(Src)/Services/UpdateFeed.cs;$(Src)/Services/KanjiNumberConverter.cs;$(Src)/Services/IdleUpdatePolicy.cs;$(Src)/Services/BrowserLauncher.cs" />
+    <Compile Include="$(Src)/Services/SettingsService.cs;$(Src)/Services/DictionaryService.cs;$(Src)/Services/SnippetService.cs;$(Src)/Services/KanaNormalizer.cs;$(Src)/Services/Csv.cs;$(Src)/Services/SafeFile.cs;$(Src)/Services/AppPaths.cs;$(Src)/Services/LogService.cs;$(Src)/Services/UserMessage.cs;$(Src)/Services/UpdateService.cs;$(Src)/Services/BackupService.cs;$(Src)/Services/TextProcessor.cs;$(Src)/Services/UndoneTracker.cs;$(Src)/Services/UpdateFeed.cs;$(Src)/Services/KanjiNumberConverter.cs;$(Src)/Services/IdleUpdatePolicy.cs;$(Src)/Services/BrowserLauncher.cs;$(Src)/Services/Haas/HaasLiveSession.cs;$(Src)/Services/Haas/HaasModelStore.cs" />
     <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 </Project>

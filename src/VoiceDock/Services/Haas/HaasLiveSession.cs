@@ -3,12 +3,15 @@ namespace VoiceDock.Services.Haas;
 /// <summary>
 /// 届き続ける音声を無音の切れ目で区切り、区切りごとに認識する（Haas-ASR の「下書き」方式）。
 /// 話している途中は、開いている区切り全体を約 1 秒ごとに読み直して下書きを出す。
+/// 声が途切れたら先に読んでおき、そのまま無音が続けば、読み直さずにその文章で確定する
+/// （確定してから読むと、表示から入力までの待ち時間が延びるため）。
 /// </summary>
 public sealed class HaasLiveSession
 {
     private const int SampleRate = 16000;
     private const int FrameSize = SampleRate / 10;
-    private const int PauseSamples = SampleRate;            // 1 秒の無音で区切る
+    private const int PauseSamples = SampleRate * 7 / 10;   // 0.7 秒の無音で区切る
+    private const int EarlyReadSilence = SampleRate * 3 / 10; // この無音で、確定に備えて先に読む
     private const int MaxSamples = 14 * SampleRate;         // 区切りの上限
     private const int CutSearchSamples = 3 * SampleRate;    // 上限で切るときに静かな所を探す幅
     private const int MinAudioSamples = SampleRate * 8 / 10;
@@ -26,8 +29,9 @@ public sealed class HaasLiveSession
     private readonly List<float> _phrase = new();
     private readonly List<float> _input = new();
     private readonly Queue<double> _levels = new();
-    private readonly Queue<float[]> _ended = new();
+    private readonly Queue<(float[] Audio, string? Text)> _ended = new();
     private int _speech, _silence, _readLength;
+    private string _readText = "";
 
     public HaasLiveSession(Func<float[], string> read, Action<string> final, Action<string> draft)
     {
@@ -53,9 +57,11 @@ public sealed class HaasLiveSession
             Commit(_ended.Dequeue());
             return true;
         }
-        if (!Readable || _phrase.Count - _readLength < DraftInterval) return false;
+        if (!Readable || AlreadyRead) return false;
+        if (_silence < EarlyReadSilence && _phrase.Count - _readLength < DraftInterval) return false;
         _readLength = _phrase.Count;
-        _draft(_read(_phrase.ToArray()));
+        _readText = _read(_phrase.ToArray());
+        _draft(_readText);
         return true;
     }
 
@@ -72,9 +78,12 @@ public sealed class HaasLiveSession
         Reset();
     }
 
-    private void Commit(float[] audio)
+    /// <summary>最後の声のあと、少し間を置いた所まで読み終えているか（もう読み直さなくてよいか）。</summary>
+    private bool AlreadyRead => _silence >= EarlyReadSilence && _readLength >= _phrase.Count - _silence + EarlyReadSilence;
+
+    private void Commit((float[] Audio, string? Text) phrase)
     {
-        var text = _read(audio);
+        var text = phrase.Text ?? _read(phrase.Audio);
         if (text.Length > 0) _final(text);
     }
 
@@ -101,17 +110,17 @@ public sealed class HaasLiveSession
         if (_phrase.Count >= MaxSamples || (Readable && _silence >= PauseSamples))
         {
             _ended.Enqueue(TakePhrase());
-            _readLength = 0;
         }
     }
 
-    private float[] TakePhrase()
+    private (float[] Audio, string? Text) TakePhrase()
     {
         var audio = _phrase.ToArray();
         if (audio.Length < MaxSamples)
         {
+            var known = AlreadyRead ? _readText : null;
             Reset();
-            return audio;
+            return (audio, known);
         }
         int cut = QuietestCut(audio);
         var head = audio[..cut];
@@ -123,7 +132,7 @@ public sealed class HaasLiveSession
             _silence = Math.Min(silence, rest);
             _speech = rest - _silence;
         }
-        return head;
+        return (head, null);
     }
 
     private static int QuietestCut(float[] audio)

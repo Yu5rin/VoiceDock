@@ -190,10 +190,16 @@ Check("認識方式: 既定はブラウザ", new AppSettings().SpeechEngine == S
     live.Flush();
     Check("Haas: 無音だけなら何も出さない", finals.Count == 0 && drafts.Count == 0, $"{finals.Count}/{drafts.Count}");
     Feed(Tone(3)); Feed(new float[16000 * 2]);
-    Check("Haas: 1 秒の無音で区切って確定する", finals.Count == 1 && drafts.Count >= 1, $"{finals.Count}/{drafts.Count}");
+    Check("Haas: 無音で区切って確定する", finals.Count == 1 && drafts.Count >= 1, $"{finals.Count}/{drafts.Count}");
     Feed(Tone(2));
     live.Flush();
     Check("Haas: 止めたときに残りを確定する", finals.Count == 2, $"{finals.Count}");
+    // 声が途切れた時点で読んでおき、確定のときに読み直さない（入力までの待ちを短くするため）
+    int reads = 0, readsAtDraft = 0;
+    var early = new VoiceDock.Services.Haas.HaasLiveSession(_ => { reads++; return "x"; }, _ => { }, _ => readsAtDraft = reads);
+    early.Push(Tone(3)); while (early.Step()) { }
+    for (int i = 0; i < 20; i++) { early.Push(new float[800]); while (early.Step()) { } }
+    Check("Haas: 先に読んだ文章で確定し、読み直さない", reads == readsAtDraft && reads == 2, $"{reads}/{readsAtDraft}");
     Feed(Tone(20)); live.Flush();
     Check("Haas: 話し続けても上限で区切る", finals.Count >= 4, $"{finals.Count}");
 }

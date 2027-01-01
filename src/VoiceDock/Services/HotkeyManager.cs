@@ -26,6 +26,7 @@ public sealed class HotkeyManager : IDisposable
 
     private DispatcherTimer? _releaseTimer;
     private uint _recordVk;
+    private bool _releaseNotified;
 
     /// <summary>録音ホットキーが押された。</summary>
     public event Action? HotkeyPressed;
@@ -38,6 +39,16 @@ public sealed class HotkeyManager : IDisposable
 
     /// <summary>押している間だけ録音する方式かどうか。</summary>
     public bool PushToTalk { get; set; }
+
+    /// <summary>
+    /// 押しっぱなし方式で、ホットキーで始めた録音のキーがまだ押されているか。
+    /// 離れるのを見張っている間だけ true になるので、このとき押し直した修飾キーは必ず離せる。
+    /// </summary>
+    public bool IsRecordKeyHeld => HeldModifierKeys.ShouldRepress(
+        PushToTalk && _releaseTimer != null && !_releaseNotified, IsRecordKeyDown());
+
+    // 最上位ビットが立っていれば、そのキーは今押されている
+    private bool IsRecordKeyDown() => (GetAsyncKeyState((int)_recordVk) & 0x8000) != 0;
 
     /// <summary>音声入力のホットキーが登録できているか（動作チェック画面で表示する）。</summary>
     public bool IsRecordRegistered => _recordRegistered;
@@ -86,6 +97,8 @@ public sealed class HotkeyManager : IDisposable
     public void Unregister()
     {
         StopReleaseWatch();
+        // 見張りをやめると離れたことに気づけないので、押し直した修飾キーはここで離しておく
+        TextInjector.ReleaseRepressedModifiers();
         if (_recordRegistered && _source != null)
         {
             UnregisterHotKey(_source.Handle, RecordHotkeyId);
@@ -141,15 +154,17 @@ public sealed class HotkeyManager : IDisposable
     private void StartReleaseWatch()
     {
         StopReleaseWatch();
+        _releaseNotified = false;
         _releaseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         _releaseTimer.Tick += (_, _) =>
         {
-            // 最上位ビットが立っていなければ、そのキーは離されている
-            if ((GetAsyncKeyState((int)_recordVk) & 0x8000) == 0)
-            {
-                StopReleaseWatch();
-                HotkeyReleased?.Invoke();
-            }
+            if (IsRecordKeyDown()) return;
+
+            // 文字を送る間に押し直した修飾キーを離す。送れなかったら、見張りを続けて送り直す
+            if (TextInjector.ReleaseRepressedModifiers()) StopReleaseWatch();
+            if (_releaseNotified) return;
+            _releaseNotified = true;
+            HotkeyReleased?.Invoke();
         };
         _releaseTimer.Start();
     }

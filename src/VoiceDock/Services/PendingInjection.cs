@@ -36,6 +36,8 @@ public static class FocusClassifier
         if (s.IsPassword) return FocusVerdict.Password;
         if (!s.IsEnabled || NeverEditable.Contains(s.ControlType)) return FocusVerdict.NotEditable;
         if (s.HasValue && !s.ValueReadOnly) return FocusVerdict.Editable;
+        // エクスプローラーが一覧を読み込んでいる間の「読み取り専用の文字」など
+        if (s.ControlType == "Text" && s.HasValue) return FocusVerdict.NotEditable;
         if (s.ControlType == "Edit") return s.HasValue ? FocusVerdict.NotEditable : FocusVerdict.Editable;
         if (IsChromium(s))
         {
@@ -53,8 +55,8 @@ public static class FocusClassifier
     public static bool CanRelease(FocusSnapshot s) => Classify(s) switch
     {
         FocusVerdict.Editable => true,
-        // メモ帳や端末のように、書けるかどうかを答えないアプリ
-        FocusVerdict.Unknown => s.Obtained && !IsChromium(s) &&
+        // メモ帳や端末のように、書けるかどうかを答えないアプリ。「読み取り専用」と答えたものには入れない
+        FocusVerdict.Unknown => s.Obtained && !IsChromium(s) && !s.HasValue &&
                                 (s.HasText || s.ControlType is "Document" or "Custom"),
         _ => false,
     };
@@ -102,12 +104,8 @@ public sealed class PendingQueue
     /// <summary>最後に話してから、この時間クリックが無ければあきらめる（忘れたころに入らないように）。</summary>
     public static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
 
-    /// <summary>クリックしてからウィンドウが切り替わるまでの猶予。</summary>
-    private static readonly TimeSpan ClickSettle = TimeSpan.FromMilliseconds(500);
-
     private readonly List<PendingItem> _items = new();
     private DateTime _lastAdded;
-    private DateTime _clickedAt = DateTime.MinValue;
     private IntPtr _clickedWindow;
     private (IntPtr Window, string Key)? _candidate;
 
@@ -139,6 +137,16 @@ public sealed class PendingQueue
         return item;
     }
 
+    /// <summary>履歴の番号で 1 件を外す（利用者がコピーなどで自分で使ったとき）。</summary>
+    public PendingItem? Remove(long historyId)
+    {
+        var item = _items.Find(i => i.HistoryId == historyId && historyId != 0);
+        if (item == null) return null;
+        _items.Remove(item);
+        if (TextCount == 0) _items.Clear();
+        return item;
+    }
+
     public IReadOnlyList<PendingItem> TakeAll()
     {
         var all = _items.ToArray();
@@ -147,11 +155,12 @@ public sealed class PendingQueue
         return all;
     }
 
-    /// <summary>利用者がどこかをクリックした。</summary>
-    public void NoteClick(DateTime now)
+    /// <summary>
+    /// 利用者がクリックした。タスクバーで切り替えただけの窓には入れないよう、押した位置にあった窓を覚える。
+    /// </summary>
+    public void NoteClick(IntPtr window)
     {
-        _clickedAt = now;
-        _clickedWindow = IntPtr.Zero;
+        _clickedWindow = window;
         _candidate = null;
     }
 
@@ -162,7 +171,6 @@ public sealed class PendingQueue
     public PendingDecision Evaluate(ReleaseProbe probe, DateTime now)
     {
         if (IsExpired(now)) return PendingDecision.Expired;
-        if (now - _clickedAt <= ClickSettle) _clickedWindow = probe.Window;
 
         bool chosen = probe.IsHome || (probe.Window != IntPtr.Zero && probe.Window == _clickedWindow);
         if (!probe.CanRelease || !chosen)
@@ -196,7 +204,6 @@ public sealed class PendingQueue
 
     private void ResetTarget()
     {
-        _clickedAt = DateTime.MinValue;
         _clickedWindow = IntPtr.Zero;
         _candidate = null;
     }

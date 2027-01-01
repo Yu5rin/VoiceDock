@@ -216,7 +216,7 @@ public partial class HistoryWindow : Window
     private async void Reinject_Click(object sender, RoutedEventArgs e)
     {
         if (Selected is not { } row) return;
-        if (!await _controller.ReinjectAsync(row.Text))
+        if (!await _controller.ReinjectAsync(row.Text, row.Id))
         {
             ToastWindow.Show("入力できませんでした（入力先のウィンドウか入力欄が見つかりません）。［コピー］して貼り付けてください。", ToastKind.Warning);
         }
@@ -224,15 +224,20 @@ public partial class HistoryWindow : Window
 
     private void Copy_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } row) CopyText(row.Text);
+        if (Selected is not { } row || !CopyText(row.Text)) return;
+        // コピーして自分で貼るつもりなので、後から自動で入らないようにする
+        _controller.TakeOverPending(row.Id);
     }
 
-    private static void CopyText(string text)
+    private static bool CopyText(string text)
     {
         if (ClipboardText.TrySet(text) is { } reason)
+        {
             ToastWindow.Show($"コピーできませんでした。{reason}", ToastKind.Error);
-        else
-            ToastWindow.Show("コピーしました。");
+            return false;
+        }
+        ToastWindow.Show("コピーしました。");
+        return true;
     }
 
     private void Register_Click(object sender, RoutedEventArgs e)

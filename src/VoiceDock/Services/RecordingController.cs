@@ -477,7 +477,7 @@ public sealed class RecordingController : IDisposable
             // キー操作の音声コマンド（送信・全選択など）は、文字ではなくキーを送る
             if (processed.Kind == ProcessedKind.Keys && processed.Keys is { } keys)
             {
-                if (_pending.Count > 0)
+                if (_pending.Count > 0 && !IsUnclearField(LookAtFocus(out var focused), focused))
                 {
                     // 文章が入っていないのに「送信」などを行うと、書きかけのまま送ってしまう
                     _log.Info($"入力待ちの文章があるため音声コマンド「{processed.CommandName}」を実行しませんでした");
@@ -578,12 +578,14 @@ public sealed class RecordingController : IDisposable
         // VoiceDock 自身の画面（辞書など）へは、これまでどおり送る
         if (FocusProbe.IsSelfForeground()) return false;
 
-        var focus = FocusProbe.Probe();
-        var verdict = FocusClassifier.Classify(focus);
-        if (!TextInjector.HasTextInputFocus()) verdict = FocusVerdict.NotEditable;
+        var verdict = LookAtFocus(out var focus);
         if (verdict == FocusVerdict.Password) return false;
+        // 分からない場所では、入力待ちがあっても新しい文章は止めない（そのアプリで話し続けても入らなくなるため）
+        if (IsUnclearField(verdict, focus)) return false;
 
-        bool canRelease = verdict != FocusVerdict.NotEditable && FocusClassifier.CanRelease(focus);
+        // 定型文もコマンドとして届くが、中身は文章なので持っておく
+        isCommand = isCommand && !text.Any(char.IsLetterOrDigit);
+        bool canRelease = verdict != FocusVerdict.NotEditable;
         if (_pending.Count == 0)
         {
             if (verdict != FocusVerdict.NotEditable) return false;
@@ -601,6 +603,17 @@ public sealed class RecordingController : IDisposable
         else ShowPending();
         return true;
     }
+
+    /// <summary>いまのキー入力の行き先が、文字の入る欄かどうかを調べる。</summary>
+    private static FocusVerdict LookAtFocus(out FocusSnapshot focus)
+    {
+        focus = FocusProbe.Probe();
+        return TextInjector.HasTextInputFocus() ? FocusClassifier.Classify(focus) : FocusVerdict.NotEditable;
+    }
+
+    /// <summary>入る欄かどうかも、入力待ちの文章を入れてよいかも分からない場所か。</summary>
+    private static bool IsUnclearField(FocusVerdict verdict, FocusSnapshot focus) =>
+        verdict == FocusVerdict.Unknown && !FocusClassifier.CanRelease(focus);
 
     private void Hold(string text, bool isCommand)
     {
@@ -638,7 +651,7 @@ public sealed class RecordingController : IDisposable
         var (down, pressed) = TextInjector.GetPrimaryButton();
         if (pressed)
         {
-            _pending.NoteClick(DateTime.UtcNow);
+            _pending.NoteClick(TextInjector.GetWindowUnderCursor());
             _pendingClicks++;
         }
         // ドラッグの途中や、押した直後の移り変わりの間は調べない
@@ -661,7 +674,7 @@ public sealed class RecordingController : IDisposable
         if (TextInjector.GetForegroundWindowHandle() != window || TextInjector.GetFocusedHandle() != handle) return;
         if (TextInjector.GetPrimaryButton() is { Pressed: true })
         {
-            _pending.NoteClick(DateTime.UtcNow);
+            _pending.NoteClick(TextInjector.GetWindowUnderCursor());
             _pendingClicks++;
             return;
         }
@@ -708,6 +721,18 @@ public sealed class RecordingController : IDisposable
         _pendingTimer.Stop();
         _overlay.SetPendingNotice(null);
         return _pending.TakeAll();
+    }
+
+    /// <summary>
+    /// 履歴の文章を利用者が自分で使った（コピー・もう一度入力）ので、入力待ちなら外す。二重に入るのを防ぐ。
+    /// UI スレッドで呼ぶこと。
+    /// </summary>
+    public void TakeOverPending(long historyId)
+    {
+        if (_pending.Remove(historyId) is not { } item) return;
+        SettleHistory(new[] { item }, "");
+        if (_pending.Count == 0) TakePending();
+        else ShowPending();
     }
 
     /// <summary>入力待ちのいちばん新しい 1 件を取り消す。</summary>
@@ -774,12 +799,12 @@ public sealed class RecordingController : IDisposable
     /// 履歴画面のボタンから呼ぶため、その時点では VoiceDock の画面が前面にある。
     /// 入力先を前面に戻してから送る。入力先が既に無い場合や、入力欄が無くて入らなかった場合は false。
     /// </summary>
-    public async Task<bool> ReinjectAsync(string text)
+    public async Task<bool> ReinjectAsync(string text, long historyId)
     {
         if (!TextInjector.TryActivateWindow(_lastTargetWindow)) return false;
 
         // 入力待ちのままだと、入力先に戻ったところで同じ文章がもう一度入ってしまう
-        DiscardPending("もう一度入力を使った");
+        TakeOverPending(historyId);
 
         // 前面が切り替わり、入力欄にフォーカスが戻るのを待つ
         await Task.Delay(250);

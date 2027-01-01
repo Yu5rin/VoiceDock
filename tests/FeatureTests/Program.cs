@@ -267,9 +267,11 @@ Check("認識方式: 既定はブラウザ", new AppSettings().SpeechEngine == S
     Is("パスワード", F("Edit", readOnly: false, text: true, pw: true), FocusVerdict.Password, false);
     Is("ボタン", F("Button"), FocusVerdict.NotEditable, false);
     Is("デスクトップの項目（書き換え可と答える）", F("ListItem", "Win32", readOnly: false), FocusVerdict.NotEditable, false);
+    Is("読み込み中のエクスプローラー", F("Text", "DirectUI", readOnly: true), FocusVerdict.NotEditable, false);
     Is("メモ帳", F("Document", "Win32", text: true), FocusVerdict.Unknown, true);
     Is("タスクバーなどの枠", F("Pane", "Win32"), FocusVerdict.Unknown, false);
     Is("Excel のセル", F("DataItem", "", readOnly: false), FocusVerdict.Editable, true);
+    Is("ほかのブラウザの、読み取り専用の文書", F("Document", "Gecko", readOnly: true, text: true), FocusVerdict.Unknown, false);
     Is("答えが無い", default, FocusVerdict.Unknown, false);
 }
 
@@ -283,24 +285,26 @@ Check("認識方式: 既定はブラウザ", new AppSettings().SpeechEngine == S
     var q = New();
     Check("入力待ち: クリックしていない別の窓には入れない",
         q.Evaluate(Pr(2), At(1)) == PendingDecision.Wait && q.Evaluate(Pr(2), At(1.2)) == PendingDecision.Wait);
-    q.NoteClick(At(2));
+    q.NoteClick(2);
     Check("入力待ち: クリックした窓には、2 回続けてそろってから入れる",
         q.Evaluate(Pr(2), At(2.1)) == PendingDecision.Wait && q.Evaluate(Pr(2), At(2.3)) == PendingDecision.Release);
 
-    q = New(); q.NoteClick(At(1));
+    q = New(); q.NoteClick(2);
     q.Evaluate(Pr(1, ok: false), At(1.1));
     Check("入力待ち: クリックで窓が切り替わるのが遅れても入れる",
         q.Evaluate(Pr(2), At(1.3)) == PendingDecision.Wait && q.Evaluate(Pr(2), At(1.5)) == PendingDecision.Release);
 
-    q = New(); q.NoteClick(At(1));
+    q = New(); q.NoteClick(2);
     q.Evaluate(Pr(2), At(1.1));
     Check("入力待ち: 場所が変わったら数え直す",
         q.Evaluate(Pr(2, "b"), At(1.3)) == PendingDecision.Wait && q.Evaluate(Pr(2, "b"), At(1.5)) == PendingDecision.Release);
 
-    q = New(); q.NoteClick(At(1));
-    q.Evaluate(Pr(2, ok: false), At(1.1));
-    Check("入力待ち: クリックした後に、クリックせず別の窓へ移ったら入れない",
-        q.Evaluate(Pr(3), At(5)) == PendingDecision.Wait && q.Evaluate(Pr(3), At(5.2)) == PendingDecision.Wait);
+    q = New(); q.NoteClick(9);
+    Check("入力待ち: タスクバーで切り替えただけの窓には入れない",
+        q.Evaluate(Pr(3), At(1.1)) == PendingDecision.Wait && q.Evaluate(Pr(3), At(1.3)) == PendingDecision.Wait);
+
+    q = New(); q.Add(new PendingItem("二つ目", false, 2), t0);
+    Check("入力待ち: 履歴からコピーした分だけ外す", q.Remove(1)!.Text == "文章" && q.Remove(7) == null && q.Count == 1);
 
     q = New();
     Check("入力待ち: 元の入力先に戻ったら、クリックなしで入れる",

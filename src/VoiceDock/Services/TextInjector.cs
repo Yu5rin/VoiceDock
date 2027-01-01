@@ -67,6 +67,24 @@ public static class TextInjector
         return (down, down || (state & 1) != 0);
     }
 
+    /// <summary>マウスの位置にあるウィンドウ（いちばん外側の枠）。</summary>
+    public static IntPtr GetWindowUnderCursor() =>
+        GetCursorPos(out var point) ? GetAncestor(WindowFromPoint(point), GA_ROOT) : IntPtr.Zero;
+
+    private const uint GA_ROOT = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int x, y; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
     private const int SM_SWAPBUTTON = 23;
     private const int VK_LBUTTON = 0x01;
     private const int VK_RBUTTON = 0x02;

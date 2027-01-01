@@ -222,9 +222,24 @@ public partial class OverlayWindow : Window
         _visible = true;
         PositionToCursorMonitor();
         Show();
+        // 隠れている間に倍率が変わっていると Show() で大きさが変わることがあるため、もう一度置き直す
+        PositionToCursorMonitor();
         if (wasVisible) return;
         BeginAnimation(OpacityProperty,
             new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = new QuadraticEase() });
+    }
+
+    /// <summary>
+    /// 表示中に倍率が変わったら置き直す。WPF はこのあと推奨の大きさを当てはめることがあるので、後回しにする。
+    /// </summary>
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (!_visible) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_visible) PositionToCursorMonitor();
+        });
     }
 
     private void Hold(TimeSpan duration)
@@ -332,8 +347,10 @@ public partial class OverlayWindow : Window
         // モニターごとの DPI で WPF 単位 → ピクセルに換算する
         double scale = GetScaleForPoint(anchor.X, anchor.Y);
         int margin = (int)Math.Round(24 * scale);
-        int widthPx = Math.Min((int)Math.Round(Width * scale), area.Width - margin * 2);
-        int heightPx = (int)Math.Round(Height * scale);
+        // Width・Height は、倍率の違うモニターへ移ると WPF が書き換えるので、元の大きさから毎回計算する
+        double textScale = WindowBehavior.TextScale();
+        int widthPx = Math.Min((int)Math.Round(BaseWidth * textScale * scale), area.Width - margin * 2);
+        int heightPx = (int)Math.Round(BaseHeight * textScale * scale);
         int x = Position == Models.OverlayPosition.BottomRight
             ? area.Right - widthPx - margin
             : area.Left + (area.Width - widthPx) / 2;
@@ -342,6 +359,9 @@ public partial class OverlayWindow : Window
             : area.Bottom - heightPx - margin;
 
         var hwnd = new WindowInteropHelper(this).EnsureHandle();
+        // 先に移動だけを済ませる。移動と大きさの指定を一度に行うと、倍率の違うモニターへ移ったときに
+        // WPF が指定した大きさをさらに拡大・縮小し、半分や 2 倍の大きさで表示されてしまう
+        SetWindowPos(hwnd, IntPtr.Zero, area.Left, area.Top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         SetWindowPos(hwnd, IntPtr.Zero, x, y, widthPx, heightPx, SWP_NOZORDER | SWP_NOACTIVATE);
         ToastWindow.SetOverlayBounds(Position == Models.OverlayPosition.BottomRight
             ? new System.Drawing.Rectangle(x, y, widthPx, heightPx)
@@ -397,6 +417,7 @@ public partial class OverlayWindow : Window
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOZORDER = 0x0004;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint MONITOR_DEFAULTTONEAREST = 2;

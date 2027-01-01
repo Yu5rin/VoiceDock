@@ -35,9 +35,10 @@ git config user.name && git config user.email   # 確認
 
 `v` で始まるタグを push すると、GitHub Actions（`.github/workflows/build.yml`）がリリースを下書きで作る。
 
-1. `src/VoiceDock/VoiceDock.csproj` の版を上げた変更を main に入れる（タグと版がずれると失敗する）
+1. `src/VoiceDock/VoiceDock.csproj` の版を上げ、`CHANGELOG.md` に「## vX.Y.Z」の節を足した変更を main に入れる
+   （タグと版がずれるか、節が無いと失敗する）。節の中身がリリース本文の「変更点」になる
 2. タグの push はユーザーの手元で行う。Windows PowerShell 5.1 で動くコマンドを 1 つのコードブロックで渡す
-3. 下書きができたら、添付と SHA256 を確かめて「変更点」を書き入れる。公開はユーザーが行う
+3. 下書きができたら、添付・SHA256・本文を確かめる。公開はユーザーが行う
 
 ### リリース本文と README の分担
 
@@ -55,7 +56,7 @@ git config user.name && git config user.email   # 確認
 
 - アプリは最新リリースの本文を、更新画面にそのまま表示する（`UpdateService.ParseRelease` が `body` を読み、
   `UpdateWindow.FormatReleaseNotes` が見出し・箇条書き・表を平文に整える）。本文は利用者が更新前に読むものとして書く。
-  Actions はリリースを下書きで作る。本文は更新画面にそのまま出るので、「変更点」を書き入れてから公開する（下書きは releases/latest に出ないため、公開するまで自動更新の対象にならない）
+  Actions はリリースを下書きで作る。本文は更新画面にそのまま出るので、確かめてから公開する（下書きは releases/latest に出ないため、公開するまで自動更新の対象にならない）
 - 更新ファイルの SHA256 は本文ではなく、アセットの `digest` から読む。本文の表は人が確かめるためのもの
 - 更新に使うのは添付のうち最初の `.exe`。exe は 1 つだけ添付する
 - 添付する exe の名前は `VoiceDock-vX.Y.Z-win-x64.exe`（タグと同じ表記）に固定する。GitHub の API が回数の上限で

@@ -23,6 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 変更点の書き忘れに、タグを push する前の PR で気づけるようにする
+      - name: この版の変更点が CHANGELOG.md にあるか確かめる
+        shell: pwsh
+        run: ./tools/Get-ReleaseNotes.ps1
+
       - name: .NET SDK のセットアップ
         uses: actions/setup-dotnet@v4
         with:
@@ -72,6 +77,8 @@ jobs:
           $version = "$($proj.Project.PropertyGroup.Version)".Trim()
           if ($tag -ne "v$version") { throw "タグ $tag と csproj の版 $version が一致しません" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
+          # 変更点が無ければ、時間のかかる発行の前に止める
+          ./tools/Get-ReleaseNotes.ps1 -Tag $tag | Out-Null
 
       - name: .NET SDK のセットアップ
         uses: actions/setup-dotnet@v4
@@ -102,7 +109,7 @@ jobs:
       # （UpdateService.ParseRelease）。本文の表は人が確かめるためのもの。
       # 本文はアプリの更新画面にそのまま表示される。以前は即時公開だったため、公開してから
       # 「変更点」を書き換えるまでの間に更新を確認した利用者に仮の文言が見えていた。
-      # 下書きで作り、変更点を書き入れてから公開する（下書きは releases/latest に出ないので、
+      # 変更点は CHANGELOG.md から差し込み、下書きで作って、人が確かめてから公開する（下書きは releases/latest に出ないので、
       # 公開するまで自動更新の対象にならない）。
       - name: リリース本文の組み立て
         shell: pwsh
@@ -115,7 +122,7 @@ jobs:
           $lines = @(
             "## 変更点"
             ""
-            "（ここに変更点を書く）"
+            (./tools/Get-ReleaseNotes.ps1 -Tag $tag)
             ""
             "## ダウンロード"
             ""

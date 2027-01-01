@@ -24,9 +24,9 @@ public partial class HistoryWindow : Window
     }
 
     /// <summary>一覧の 1 行（入力先が空のときに分かる表示を添える）。</summary>
-    public sealed record Row(DateTime Time, string Text, string App)
+    public sealed record Row(DateTime Time, string Text, string App, long Id, bool Pending)
     {
-        public string AppLabel => App.Length > 0 ? App : "（入らなかった）";
+        public string AppLabel => App.Length > 0 ? App : Pending ? "（入力待ち）" : "（入らなかった）";
 
         public string TimeLabel => FormatTime(Time);
     }
@@ -49,6 +49,7 @@ public partial class HistoryWindow : Window
 
         _controller.HistoryAdded += OnHistoryAdded;
         _controller.HistoryCleared += OnHistoryCleared;
+        _controller.HistoryChanged += OnHistoryChanged;
 
         UndoneGrid.ItemsSource = _undoneRows;
         _controller.UndoneChanged += OnUndoneChanged;
@@ -101,7 +102,7 @@ public partial class HistoryWindow : Window
         if (SelectedUndone is { } u) CopyText(u.Text);
     }
 
-    private static Row ToRow(RecognitionRecord r) => new(r.Time, r.Text, r.App);
+    private static Row ToRow(RecognitionRecord r) => new(r.Time, r.Text, r.App, r.Id, r.Pending);
 
     private void OnHistoryAdded(RecognitionRecord record) =>
         Dispatcher.BeginInvoke(() =>
@@ -114,6 +115,23 @@ public partial class HistoryWindow : Window
             {
                 Grid.SelectedIndex = 0;
                 Grid.ScrollIntoView(_rows[0]);
+            }
+            UpdateState();
+        });
+
+    /// <summary>入力待ちだった行の入力先を、決まった内容に差し替える。選んでいる行は選んだままにする。</summary>
+    private void OnHistoryChanged() =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            var latest = _controller.History.ToDictionary(r => r.Id);
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                if (!latest.TryGetValue(_rows[i].Id, out var record)) continue;
+                var row = ToRow(record);
+                if (row == _rows[i]) continue;
+                bool selected = Grid.SelectedIndex == i;
+                _rows[i] = row;
+                if (selected) Grid.SelectedIndex = i;
             }
             UpdateState();
         });
@@ -235,6 +253,7 @@ public partial class HistoryWindow : Window
     {
         _controller.HistoryAdded -= OnHistoryAdded;
         _controller.HistoryCleared -= OnHistoryCleared;
+        _controller.HistoryChanged -= OnHistoryChanged;
         _controller.UndoneChanged -= OnUndoneChanged;
     }
 }

@@ -9,7 +9,9 @@ namespace VoiceDock.Services;
 /// <param name="Time">認識した時刻</param>
 /// <param name="Text">入力した文字（辞書の置き換え後）</param>
 /// <param name="App">入力先のアプリ（プロセス名）。入力欄が無く入らなかった場合は空</param>
-public sealed record RecognitionRecord(DateTime Time, string Text, string App);
+/// <param name="Id">起動してからの通し番号</param>
+/// <param name="Pending">入力欄がクリックされるのを待っているか</param>
+public sealed record RecognitionRecord(DateTime Time, string Text, string App, long Id, bool Pending = false);
 
 /// <summary>
 /// 認識の開始/停止と、認識結果の入力欄への流し込みを統括する。
@@ -113,6 +115,9 @@ public sealed class RecordingController : IDisposable
     /// <summary>認識履歴に 1 件追加されたときに発火。</summary>
     public event Action<RecognitionRecord>? HistoryAdded;
 
+    /// <summary>履歴の中身（入力先など）が後から変わったときに発火。</summary>
+    public event Action? HistoryChanged;
+
     /// <summary>取り消した文章の集計が変わった（UI スレッドで通知）。</summary>
     public event Action? UndoneChanged;
 
@@ -183,6 +188,9 @@ public sealed class RecordingController : IDisposable
             TextInjector.RestoreSuppressedIme();
         };
 
+        _pendingTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher) { Interval = TimeSpan.FromMilliseconds(30) };
+        _pendingTimer.Tick += (_, _) => OnPendingTick();
+
         _bridge.FinalText += OnFinalText;
         _bridge.PartialText += _overlay.SetPartialText;
         _bridge.PartialText += OnPartialText;
@@ -196,6 +204,7 @@ public sealed class RecordingController : IDisposable
     /// <summary>認識中に言語が変わったら、その場で新しい言語に切り替える。</summary>
     private void OnSettingsChanged(AppSettings s)
     {
+        if (!s.HoldTextWithoutInputField) DiscardPending("設定でオフにした");
         lock (_sync)
         {
             if (!_listening) return;
@@ -348,6 +357,9 @@ public sealed class RecordingController : IDisposable
         LastUsedUtc = DateTime.UtcNow;
         _imeRestoreTimer.Stop();
         _activeLanguage = _settings.Current.RecognitionLanguage;
+        // 前の音声入力の入力先へ、クリックなしで入れないようにする。入力待ちの文章があれば、その入力先は覚えておく
+        if (_pending.Count == 0) _homeWindow = IntPtr.Zero;
+        WarmUpFocusProbe();
         SendStart();
         RefreshTrayState();
         _overlay.ShowOverlay();
@@ -417,6 +429,7 @@ public sealed class RecordingController : IDisposable
         long now = Environment.TickCount64;
         if (now - Interlocked.Read(ref _silenceExtendedAtTick) < 1000) return;
         Interlocked.Exchange(ref _silenceExtendedAtTick, now);
+        WarmUpFocusProbe();
         ResetSilenceTimer();
     }
 
@@ -464,6 +477,13 @@ public sealed class RecordingController : IDisposable
             // キー操作の音声コマンド（送信・全選択など）は、文字ではなくキーを送る
             if (processed.Kind == ProcessedKind.Keys && processed.Keys is { } keys)
             {
+                if (_pending.Count > 0)
+                {
+                    // 文章が入っていないのに「送信」などを行うと、書きかけのまま送ってしまう
+                    _log.Info($"入力待ちの文章があるため音声コマンド「{processed.CommandName}」を実行しませんでした");
+                    _overlay.ShowNotice($"入力待ちのため「{processed.CommandName}」は行いませんでした", TimeSpan.FromSeconds(3));
+                    return;
+                }
                 if (TextInjector.SendKeyStroke(keys))
                 {
                     _log.Info($"音声コマンド「{processed.CommandName}」を実行しました");
@@ -490,6 +510,8 @@ public sealed class RecordingController : IDisposable
                 _log.Recognition(processed.Text);
 
             bool isCommand = processed.Kind == ProcessedKind.Command;
+            if (HoldIfNoInputField(processed.Text, isCommand)) return;
+
             bool spaced = RecognitionLanguages.UsesWordSpacing(_settings.Current.RecognitionLanguage);
             var window = TextInjector.GetForegroundWindowHandle();
             var output = spaced && !isCommand ? WithLeadingSpace(processed.Text, window) : processed.Text;
@@ -508,10 +530,8 @@ public sealed class RecordingController : IDisposable
     /// <summary>続きの入力であれば、単語がくっつかないよう先頭にスペースを補う。</summary>
     private string WithLeadingSpace(string text, IntPtr window)
     {
-        if (!_spaceBeforeNext || window != _spaceWindow || text.Length == 0) return text;
-        // 句読点や閉じ括弧で始まる場合は、前の語に続けるのでスペースは入れない
-        if (char.IsWhiteSpace(text[0]) || ".,!?;:)]}'\"".Contains(text[0])) return text;
-        return " " + text;
+        if (!_spaceBeforeNext || window != _spaceWindow) return text;
+        return WordSpacing.AllowedBefore(text) ? " " + text : text;
     }
 
     /// <summary>入力した内容から、次の入力の前にスペースが要るかを覚えておく。</summary>
@@ -519,27 +539,220 @@ public sealed class RecordingController : IDisposable
     {
         _spaceWindow = window;
         if (output.Length == 0) return;
-        char last = output[^1];
-        _spaceBeforeNext = isCommand
-            // 「@」「-」「/」のように語をつなぐ記号の後には空けない。句読点の後には空ける
-            ? ".,!?;:".Contains(last)
-            : !char.IsWhiteSpace(last);
+        _spaceBeforeNext = WordSpacing.NeededAfter(output, isCommand);
     }
 
-    private void AddHistory(string text, string app)
+    // ───────────── 入力待ち（入力欄から外れていたときに、クリックされるまで持っておく）─────────────
+    // この節の状態は UI スレッドだけで使う。
+
+    private readonly PendingQueue _pending = new();
+
+    /// <summary>入力待ちの文章がある間だけ動かす、クリックと入力先を見るタイマー。</summary>
+    private readonly DispatcherTimer _pendingTimer;
+
+    /// <summary>この音声入力で、最後に文字を入れられたウィンドウ。</summary>
+    private IntPtr _homeWindow;
+
+    private bool _pendingProbing;
+    private long _pendingProbedAtTick;
+
+    /// <summary>クリックのたびに進める番号。クリックの前に始めた調べの答えを捨てるために見る。</summary>
+    private int _pendingClicks;
+
+    /// <summary>入力先を調べる間隔。</summary>
+    private const int PendingProbeIntervalMs = 150;
+
+    /// <summary>入力先の調べは、初めてだけ時間がかかる。話している間に済ませておく。どのスレッドから呼んでもよい。</summary>
+    private void WarmUpFocusProbe()
     {
-        var record = new RecognitionRecord(DateTime.Now, text, app);
+        if (_settings.Current.HoldTextWithoutInputField) FocusProbe.WarmUp();
+    }
+
+    /// <summary>
+    /// 入力欄が無ければ入力待ちにする。入力待ちがあって、いま入力欄にいるなら、まとめて入れる。
+    /// </summary>
+    /// <returns>ここで扱い終えたら true。false なら、これまでどおりすぐ送る。</returns>
+    private bool HoldIfNoInputField(string text, bool isCommand)
+    {
+        if (!_settings.Current.HoldTextWithoutInputField) return false;
+        // VoiceDock 自身の画面（辞書など）へは、これまでどおり送る
+        if (FocusProbe.IsSelfForeground()) return false;
+
+        var focus = FocusProbe.Probe();
+        var verdict = FocusClassifier.Classify(focus);
+        if (!TextInjector.HasTextInputFocus()) verdict = FocusVerdict.NotEditable;
+        if (verdict == FocusVerdict.Password) return false;
+
+        bool canRelease = verdict != FocusVerdict.NotEditable && FocusClassifier.CanRelease(focus);
+        if (_pending.Count == 0)
+        {
+            if (verdict != FocusVerdict.NotEditable) return false;
+            if (isCommand)
+            {
+                // 改行や記号だけを後から入れても意味がない
+                _log.Info("入力欄が見つからないため、記号や改行を入力しませんでした");
+                return true;
+            }
+        }
+
+        Hold(text, isCommand);
+        // 入力欄に移ってから話したのなら、そこへ入れるつもりとみなす（クリックせずに移ったときに、たまり続けないように）
+        if (canRelease && !ForegroundAppInfo.IsForegroundHigher()) ReleasePending();
+        else ShowPending();
+        return true;
+    }
+
+    private void Hold(string text, bool isCommand)
+    {
+        bool first = _pending.Count == 0;
+        long id = isCommand ? 0 : AddHistory(text, "", pending: true);
+        var dropped = _pending.Add(new PendingItem(text, isCommand, id), DateTime.UtcNow);
+        if (dropped.Count > 0) SettleHistory(dropped, "");
+        if (!first) return;
+
+        _log.Info("入力欄が見つからないため、文章を入力待ちにしました");
+        TextInjector.GetPrimaryButton();   // 入力欄から外れたときのクリックを、ここで読み捨てる
+        _pendingProbedAtTick = 0;
+        _pendingTimer.Start();
+    }
+
+    private void ShowPending()
+    {
+        _overlay.SetPendingNotice($"入力欄をクリックすると入力します（{_pending.TextCount} 件）");
+        // 画面の表示を使わない設定でも、入らなかったことに気づけるようにする
+        if (_overlay.Position == OverlayPosition.Hidden && _pending.Count == 1)
+            ToastWindow.Show("入力欄が見つからないため、文章を入力待ちにしました。入力欄をクリックすると入力します。");
+    }
+
+    private async void OnPendingTick()
+    {
+        if (_pending.Count == 0) { _pendingTimer.Stop(); return; }
+
+        if (_pending.IsExpired(DateTime.UtcNow))
+        {
+            DiscardPending("時間切れ");
+            _overlay.ShowNotice("入力しませんでした。認識履歴に残しています", TimeSpan.FromSeconds(4));
+            return;
+        }
+
+        var (down, pressed) = TextInjector.GetPrimaryButton();
+        if (pressed)
+        {
+            _pending.NoteClick(DateTime.UtcNow);
+            _pendingClicks++;
+        }
+        // ドラッグの途中や、押した直後の移り変わりの間は調べない
+        if (down || _pendingProbing) return;
+        long now = Environment.TickCount64;
+        if (now - _pendingProbedAtTick < PendingProbeIntervalMs) return;
+        _pendingProbedAtTick = now;
+
+        int clicks = _pendingClicks;
+        var window = TextInjector.GetForegroundWindowHandle();
+        var handle = TextInjector.GetFocusedHandle();
+        bool self = FocusProbe.IsSelfForeground();
+        _pendingProbing = true;
+        FocusSnapshot focus;
+        try { focus = await FocusProbe.ProbeAsync(); }
+        finally { _pendingProbing = false; }
+
+        // 調べている間に、クリックした・移った・片付いたなら、この答えは使わない
+        if (_pending.Count == 0 || clicks != _pendingClicks) return;
+        if (TextInjector.GetForegroundWindowHandle() != window || TextInjector.GetFocusedHandle() != handle) return;
+        if (TextInjector.GetPrimaryButton() is { Pressed: true })
+        {
+            _pending.NoteClick(DateTime.UtcNow);
+            _pendingClicks++;
+            return;
+        }
+
+        bool canRelease = !self && handle != IntPtr.Zero && FocusClassifier.CanRelease(focus)
+                          && !ForegroundAppInfo.IsForegroundHigher();
+        var probe = new ReleaseProbe(window, $"{handle}/{focus.ElementKey}", canRelease,
+            window != IntPtr.Zero && window == _homeWindow);
+        if (_pending.Evaluate(probe, DateTime.UtcNow) == PendingDecision.Release) ReleasePending();
+    }
+
+    /// <summary>入力待ちの文章を、いまの入力欄へまとめて入れる。</summary>
+    private void ReleasePending()
+    {
+        // 先に取り出す。入れるのに失敗しても戻さない（二重に入るのを防ぐ。文章は履歴に残る）
+        var items = TakePending();
+        if (items.Count == 0) return;
+
+        bool spaced = RecognitionLanguages.UsesWordSpacing(_settings.Current.RecognitionLanguage);
+        var window = TextInjector.GetForegroundWindowHandle();
+        var output = PendingQueue.Combine(items, spaced);
+        if (spaced) output = WithLeadingSpace(output, window);
+
+        var app = Inject(output, isCommand: false);
+        if (app.Length == 0 && _lastInjectFailed)
+            _overlay.ShowNotice("入力できませんでした。認識履歴に残しています", TimeSpan.FromSeconds(4));
+        else
+            _log.Info($"入力待ちの文章を入力しました（{items.Count(i => !i.IsCommand)} 件）");
+        if (spaced && app.Length > 0) RememberSpacing(output, items[^1].IsCommand, window);
+        SettleHistory(items, app);
+    }
+
+    /// <summary>入力待ちの文章を、入れずに片付ける（履歴には残る）。</summary>
+    private void DiscardPending(string reason)
+    {
+        var items = TakePending();
+        if (items.Count == 0) return;
+        _log.Info($"入力待ちの文章を入力せずに片付けました ({reason})");
+        SettleHistory(items, "");
+    }
+
+    private IReadOnlyList<PendingItem> TakePending()
+    {
+        _pendingTimer.Stop();
+        _overlay.SetPendingNotice(null);
+        return _pending.TakeAll();
+    }
+
+    /// <summary>入力待ちのいちばん新しい 1 件を取り消す。</summary>
+    private void UndoPending(string reason)
+    {
+        if (_pending.PopNewest() is not { } item) return;
+        _log.Info($"入力待ちの文章を 1 件取り消しました ({reason})");
+        SettleHistory(new[] { item }, "");
+        if (_pending.Count == 0) TakePending();
+        else ShowPending();
+        if (!item.IsCommand) RecordUndone(item.Text);
+    }
+
+    /// <summary>入力待ちだった文章の、履歴の入力先を決める。</summary>
+    private void SettleHistory(IReadOnlyList<PendingItem> items, string app)
+    {
+        var ids = items.Where(i => i.HistoryId != 0).Select(i => i.HistoryId).ToHashSet();
+        if (ids.Count == 0) return;
+        lock (_sync)
+        {
+            for (var node = _history.First; node != null; node = node.Next)
+                if (ids.Contains(node.Value.Id)) node.Value = node.Value with { App = app, Pending = false };
+        }
+        HistoryChanged?.Invoke();
+    }
+
+    private long _lastHistoryId;
+
+    /// <returns>履歴の番号</returns>
+    private long AddHistory(string text, string app, bool pending = false)
+    {
+        var record = new RecognitionRecord(DateTime.Now, text, app, ++_lastHistoryId, pending);
         lock (_sync)
         {
             _history.AddFirst(record);
             while (_history.Count > MaxHistory) _history.RemoveLast();
         }
         HistoryAdded?.Invoke(record);
+        return record.Id;
     }
 
     /// <summary>認識履歴を消去する。取り消した文章の集計も、話した内容なので一緒に消す。</summary>
     public void ClearHistory()
     {
+        DiscardPending("履歴を消した");
         lock (_sync) _history.Clear();
         _undone.Clear();
         HistoryCleared?.Invoke();
@@ -564,6 +777,9 @@ public sealed class RecordingController : IDisposable
     public async Task<bool> ReinjectAsync(string text)
     {
         if (!TextInjector.TryActivateWindow(_lastTargetWindow)) return false;
+
+        // 入力待ちのままだと、入力先に戻ったところで同じ文章がもう一度入ってしまう
+        DiscardPending("もう一度入力を使った");
 
         // 前面が切り替わり、入力欄にフォーカスが戻るのを待つ
         await Task.Delay(250);
@@ -623,6 +839,7 @@ public sealed class RecordingController : IDisposable
         // 英語で補った先頭のスペースは、取り消した文章の集計には含めない
         _lastInjectedText = isCommand ? "" : text.Trim();
         _lastTargetWindow = window;
+        _homeWindow = window;
         LastTargetApp = app;
         LastUsedUtc = DateTime.UtcNow;
         return app;
@@ -670,7 +887,7 @@ public sealed class RecordingController : IDisposable
     }
 
     /// <summary>取り消せる入力が残っているか（トレイメニューの表示用）。</summary>
-    public bool CanUndo => _settings.Current.UndoEnabled && _lastInjectedLength > 0;
+    public bool CanUndo => _settings.Current.UndoEnabled && (_pending.Count > 0 || _lastInjectedLength > 0);
 
     /// <summary>直前に入力したテキストを取り消す（入力した文字数ぶん BackSpace を送る）。</summary>
     /// <param name="reactivateTarget">
@@ -682,6 +899,13 @@ public sealed class RecordingController : IDisposable
         _dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(async () =>
         {
             if (!_settings.Current.UndoEnabled) return;
+
+            // まだ入れていない文章があれば、そちらが「直前の入力」
+            if (_pending.Count > 0)
+            {
+                UndoPending(reason);
+                return;
+            }
 
             int count = _lastInjectedLength;
             if (count <= 0)
@@ -864,6 +1088,7 @@ public sealed class RecordingController : IDisposable
             StopListening(reason);
         }
         _overlay.HideOverlay();
+        if (_pending.Count > 0) ShowPending();
     }
 
     /// <summary>同じ内容の通知を短時間に繰り返さないための判定。</summary>
@@ -940,6 +1165,7 @@ public sealed class RecordingController : IDisposable
     public void Dispose()
     {
         StopSilenceTimer();
+        _pendingTimer.Stop();
         // 終了時にオフのまま残さない
         _imeRestoreTimer.Stop();
         TextInjector.RestoreSuppressedIme();

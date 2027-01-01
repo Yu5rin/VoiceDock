@@ -130,6 +130,11 @@
 
                         <TextBlock Text="文字が入らないアプリでは「貼り付けで入れる」をお試しください" Style="{StaticResource SubText}" Margin="0,6,0,0"/>
 
+                        <CheckBox x:Name="HoldTextCheck" Content="入力欄から外れていたら、入力欄をクリックしたときに入れる" Margin="0,16,0,0"
+                                  Checked="Option_Changed" Unchecked="Option_Changed"/>
+
+                        <TextBlock Text="話した文章を最大 1 分持っておきます。パスワード欄と、管理者として動いているアプリには入れません" Style="{StaticResource SubText}" Margin="27,4,0,0"/>
+
                         <TextBlock Text="「改行」と話したときに送るキー" Style="{StaticResource ItemLabel}" Margin="0,16,0,6"/>
 
                         <ComboBox x:Name="NewlineCombo" AutomationProperties.Name="改行と話したときに送るキー" SelectionChanged="NewlineCombo_SelectionChanged"/>

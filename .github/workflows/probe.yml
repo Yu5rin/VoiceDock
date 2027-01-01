@@ -1,0 +1,9 @@
+name: probe
+on: { push: { branches: ["yugo/project-thread-imz7zs"] } }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: dotnet run --project tools/probe

@@ -165,6 +165,7 @@ public partial class SettingsWindow : Window
         SnippetsCheck.IsChecked = settings.Current.SnippetsEnabled;
         UndoCheck.IsChecked = settings.Current.UndoEnabled;
         SuggestUndoCheck.IsChecked = settings.Current.SuggestFrequentUndo;
+        HoldTextCheck.IsChecked = settings.Current.HoldTextWithoutInputField;
         SoundCheck.IsChecked = settings.Current.SoundFeedback;
         LocalRecognitionCheck.IsChecked = settings.Current.PreferLocalRecognition;
         LogRecognitionCheck.IsChecked = settings.Current.LogRecognitionText;
@@ -327,6 +328,7 @@ public partial class SettingsWindow : Window
             [nameof(AppSettings.HotkeyMode)] = "ホットキーの動作",
             [nameof(AppSettings.UndoHotkey)] = "取り消しのホットキー",
             [nameof(AppSettings.UndoEnabled)] = "取り消し",
+            [nameof(AppSettings.HoldTextWithoutInputField)] = "入力欄をクリックしたときに入れる",
             [nameof(AppSettings.SuggestFrequentUndo)] = "辞書への登録の提案",
             [nameof(AppSettings.MicrophoneDeviceId)] = "マイク",
             [nameof(AppSettings.MicrophoneLabel)] = "マイク",
@@ -770,6 +772,7 @@ public partial class SettingsWindow : Window
             s.SnippetsEnabled = SnippetsCheck.IsChecked == true;
             s.UndoEnabled = UndoCheck.IsChecked == true;
             s.SuggestFrequentUndo = SuggestUndoCheck.IsChecked == true;
+            s.HoldTextWithoutInputField = HoldTextCheck.IsChecked == true;
             s.SoundFeedback = SoundCheck.IsChecked == true;
             s.PreferLocalRecognition = LocalRecognitionCheck.IsChecked == true;
             s.LogRecognitionText = LogRecognitionCheck.IsChecked == true;

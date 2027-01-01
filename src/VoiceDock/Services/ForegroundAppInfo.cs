@@ -13,6 +13,17 @@ public static class ForegroundAppInfo
     /// </param>
     public readonly record struct Result(string DisplayName, bool? HigherPrivilege);
 
+    /// <summary>前面のアプリが、VoiceDock より高い権限で動いていると分かっているか。</summary>
+    public static bool IsForegroundHigher()
+    {
+        int pid = TextInjector.GetForegroundProcessId();
+        if (pid == 0) return false;
+        var process = OpenProcess(ProcessQueryLimitedInformation, false, (uint)pid);
+        if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == ErrorAccessDenied;
+        try { return IsHigher(process) == true; }
+        finally { CloseHandle(process); }
+    }
+
     public static Result Inspect(string processName)
     {
         try

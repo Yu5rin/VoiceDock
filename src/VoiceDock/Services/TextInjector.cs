@@ -44,6 +44,54 @@ public static class TextInjector
         }
     }
 
+    /// <summary>前面ウィンドウを持つプロセスの番号（無ければ 0）。</summary>
+    public static int GetForegroundProcessId()
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero) return 0;
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        return (int)pid;
+    }
+
+    /// <summary>キー入力の行き先のハンドル（無ければ IntPtr.Zero）。</summary>
+    public static IntPtr GetFocusedHandle() => GetFocusedControl();
+
+    /// <summary>
+    /// 主ボタン（ふつうは左）の状態。Down は今押されているか、Pressed は前に調べた後に押されたか
+    /// （短いクリックを調べる合間に取りこぼさないため）。
+    /// </summary>
+    public static (bool Down, bool Pressed) GetPrimaryButton()
+    {
+        short state = GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON);
+        bool down = (state & 0x8000) != 0;
+        return (down, down || (state & 1) != 0);
+    }
+
+    /// <summary>マウスの位置にあるウィンドウ（いちばん外側の枠）。</summary>
+    public static IntPtr GetWindowUnderCursor() =>
+        GetCursorPos(out var point) ? GetAncestor(WindowFromPoint(point), GA_ROOT) : IntPtr.Zero;
+
+    private const uint GA_ROOT = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int x, y; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(POINT point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+    private const int SM_SWAPBUTTON = 23;
+    private const int VK_LBUTTON = 0x01;
+    private const int VK_RBUTTON = 0x02;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
     /// <summary>前面ウィンドウのハンドル（無ければ IntPtr.Zero）。</summary>
     public static IntPtr GetForegroundWindowHandle() => GetForegroundWindow();
 
@@ -142,7 +190,12 @@ public static class TextInjector
         IReadOnlyList<ushort>? heldModifiers = null;
         try
         {
-            System.Windows.Clipboard.SetDataObject(text, true);
+            // 入らないまま Ctrl+V を送ると、前からあった中身が貼り付いてしまう
+            if (ClipboardText.TrySet(text) != null)
+            {
+                if (backup != null) RestoreClipboardLater(backup);
+                return false;
+            }
 
             // ホットキーを握ったままだと Ctrl+Shift+V 等になってしまうため、いったん離す
             heldModifiers = ReleaseHeldModifiers();

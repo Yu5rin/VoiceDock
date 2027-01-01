@@ -250,6 +250,90 @@ Check("認識方式: 既定はブラウザ", new AppSettings().SpeechEngine == S
     Check("Haas の言葉: 途中から別の言葉に続けられる", tree.Advance(second.Tokens[6].Next).Tokens.ContainsKey(8));
 }
 
+// ── 入力欄の見分け方（2027-01-01 に Windows で実測した答え）──
+{
+    FocusSnapshot F(string type, string fw = "Chrome", bool? readOnly = null, bool text = false, bool pw = false) =>
+        new(true, type, fw, IsPassword: pw, HasValue: readOnly != null, ValueReadOnly: readOnly == true, HasText: text);
+    void Is(string label, FocusSnapshot s, FocusVerdict verdict, bool release)
+    {
+        Check($"入力欄の見分け: {label}", FocusClassifier.Classify(s) == verdict && FocusClassifier.CanRelease(s) == release,
+            $"実際: {FocusClassifier.Classify(s)} / {FocusClassifier.CanRelease(s)}");
+    }
+    Is("ページの余白", F("Document", readOnly: true, text: true), FocusVerdict.NotEditable, false);
+    Is("1 行の入力欄", F("Edit", readOnly: false, text: true), FocusVerdict.Editable, true);
+    Is("書式つきの入力欄", F("Group", text: true), FocusVerdict.Editable, true);
+    Is("ただの枠は、すぐ送るが入力待ちは入れない", F("Group"), FocusVerdict.Unknown, false);
+    Is("読み取り専用の欄", F("Edit", readOnly: true, text: true), FocusVerdict.NotEditable, false);
+    Is("パスワード", F("Edit", readOnly: false, text: true, pw: true), FocusVerdict.Password, false);
+    Is("ボタン", F("Button"), FocusVerdict.NotEditable, false);
+    Is("デスクトップの項目（書き換え可と答える）", F("ListItem", "Win32", readOnly: false), FocusVerdict.NotEditable, false);
+    Is("読み込み中のエクスプローラー", F("Text", "DirectUI", readOnly: true), FocusVerdict.NotEditable, false);
+    Is("メモ帳", F("Document", "Win32", text: true), FocusVerdict.Unknown, true);
+    Is("タスクバーなどの枠", F("Pane", "Win32"), FocusVerdict.Unknown, false);
+    Is("Excel のセル", F("DataItem", "", readOnly: false), FocusVerdict.Editable, true);
+    Is("ほかのブラウザの、読み取り専用の文書", F("Document", "Gecko", readOnly: true, text: true), FocusVerdict.Unknown, false);
+    Is("答えが無い", default, FocusVerdict.Unknown, false);
+}
+
+// ── 入力待ち ──
+{
+    var t0 = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    DateTime At(double seconds) => t0.AddSeconds(seconds);
+    PendingQueue New() { var q = new PendingQueue(); q.Add(new PendingItem("文章", false, 1), t0); return q; }
+    ReleaseProbe Pr(int window, string key = "a", bool ok = true, bool home = false) => new(window, key, ok, home);
+
+    var q = New();
+    Check("入力待ち: クリックしていない別の窓には入れない",
+        q.Evaluate(Pr(2), At(1)) == PendingDecision.Wait && q.Evaluate(Pr(2), At(1.2)) == PendingDecision.Wait);
+    q.NoteClick(2);
+    Check("入力待ち: クリックした窓には、2 回続けてそろってから入れる",
+        q.Evaluate(Pr(2), At(2.1)) == PendingDecision.Wait && q.Evaluate(Pr(2), At(2.3)) == PendingDecision.Release);
+
+    q = New(); q.NoteClick(2);
+    q.Evaluate(Pr(1, ok: false), At(1.1));
+    Check("入力待ち: クリックで窓が切り替わるのが遅れても入れる",
+        q.Evaluate(Pr(2), At(1.3)) == PendingDecision.Wait && q.Evaluate(Pr(2), At(1.5)) == PendingDecision.Release);
+
+    q = New(); q.NoteClick(2);
+    q.Evaluate(Pr(2), At(1.1));
+    Check("入力待ち: 場所が変わったら数え直す",
+        q.Evaluate(Pr(2, "b"), At(1.3)) == PendingDecision.Wait && q.Evaluate(Pr(2, "b"), At(1.5)) == PendingDecision.Release);
+
+    q = New(); q.NoteClick(9);
+    Check("入力待ち: タスクバーで切り替えただけの窓には入れない",
+        q.Evaluate(Pr(3), At(1.1)) == PendingDecision.Wait && q.Evaluate(Pr(3), At(1.3)) == PendingDecision.Wait);
+
+    q = New(); q.Add(new PendingItem("二つ目", false, 2), t0);
+    Check("入力待ち: 履歴からコピーした分だけ外す", q.Remove(1)!.Text == "文章" && q.Remove(7) == null && q.Count == 1);
+
+    q = New();
+    Check("入力待ち: 元の入力先に戻ったら、クリックなしで入れる",
+        q.Evaluate(Pr(1, home: true), At(1)) == PendingDecision.Wait && q.Evaluate(Pr(1, home: true), At(1.2)) == PendingDecision.Release);
+
+    q = New();
+    Check("入力待ち: 60 秒であきらめ、話し足すと延びる", q.Evaluate(Pr(1, home: true), At(60)) == PendingDecision.Expired);
+    q.Add(new PendingItem("続き", false, 2), At(50));
+    Check("入力待ち: 話し足すと延びる", !q.IsExpired(At(100)) && q.IsExpired(At(110)));
+
+    q.Add(new PendingItem("\n", true, 0), At(51));
+    Check("入力待ち: 記号は件数に数えない", q.TextCount == 2 && q.Count == 3);
+    q.PopNewest();
+    Check("入力待ち: 取り消しは新しいものから", q.PopNewest()!.Text == "続き" && q.Count == 1);
+    q.Add(new PendingItem("\n", true, 0), At(52));
+    q = New(); q.Add(new PendingItem("\n", true, 0), t0); q.PopNewest(); q.PopNewest();
+    Check("入力待ち: 文章が無くなれば空になる", q.Count == 0);
+
+    q = New(); IReadOnlyList<PendingItem> dropped = Array.Empty<PendingItem>();
+    for (int i = 2; i <= PendingQueue.MaxItems + 1; i++) dropped = q.Add(new PendingItem("x", false, i), t0);
+    Check("入力待ち: 多すぎたら古いものから外す", q.Count == PendingQueue.MaxItems && dropped.Single().HistoryId == 1);
+
+    PendingItem[] Items(params (string, bool)[] list) => list.Select(x => new PendingItem(x.Item1, x.Item2, 0)).ToArray();
+    Same("入力待ち: 日本語はそのままつなぐ", PendingQueue.Combine(Items(("一つ目", false), ("\n", true), ("二つ目", false)), false), "一つ目\n二つ目");
+    Same("入力待ち: 英語は間にスペースを入れる", PendingQueue.Combine(Items(("hello", false), (",", true), ("how are you", false), ("fine", false)), true), "hello, how are you fine");
+
+    Check("入力待ち: 既定はオン", new AppSettings().HoldTextWithoutInputField);
+}
+
 // ── 一時的に読めないファイル ──
 var busy = Path.Combine(home, "busy.json");
 SafeFile.WriteAllText(busy, "old"); SafeFile.WriteAllText(busy, "new");

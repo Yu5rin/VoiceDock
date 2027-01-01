@@ -117,6 +117,12 @@ public class AppSettings
     public InputMethod InputMethod { get; set; } = InputMethod.SendInput;
 
     /// <summary>
+    /// 入力欄から外れていて入れられなかった文章を持っておき、入力欄がクリックされたら入れる。
+    /// オフなら、入力欄かどうかを調べずにすぐ送る。
+    /// </summary>
+    public bool HoldTextWithoutInputField { get; set; } = true;
+
+    /// <summary>
     /// 「改行」コマンドの送出方法。
     /// Enter が送信になるチャットアプリ（Claude Desktop, Slack, Teams 等）が主用途のため、
     /// 既定は Shift+Enter とする。

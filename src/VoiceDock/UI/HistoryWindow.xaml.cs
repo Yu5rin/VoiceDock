@@ -24,9 +24,9 @@ public partial class HistoryWindow : Window
     }
 
     /// <summary>一覧の 1 行（入力先が空のときに分かる表示を添える）。</summary>
-    public sealed record Row(DateTime Time, string Text, string App)
+    public sealed record Row(DateTime Time, string Text, string App, long Id, bool Pending)
     {
-        public string AppLabel => App.Length > 0 ? App : "（入らなかった）";
+        public string AppLabel => App.Length > 0 ? App : Pending ? "（入力待ち）" : "（入らなかった）";
 
         public string TimeLabel => FormatTime(Time);
     }
@@ -49,6 +49,7 @@ public partial class HistoryWindow : Window
 
         _controller.HistoryAdded += OnHistoryAdded;
         _controller.HistoryCleared += OnHistoryCleared;
+        _controller.HistoryChanged += OnHistoryChanged;
 
         UndoneGrid.ItemsSource = _undoneRows;
         _controller.UndoneChanged += OnUndoneChanged;
@@ -101,7 +102,7 @@ public partial class HistoryWindow : Window
         if (SelectedUndone is { } u) CopyText(u.Text);
     }
 
-    private static Row ToRow(RecognitionRecord r) => new(r.Time, r.Text, r.App);
+    private static Row ToRow(RecognitionRecord r) => new(r.Time, r.Text, r.App, r.Id, r.Pending);
 
     private void OnHistoryAdded(RecognitionRecord record) =>
         Dispatcher.BeginInvoke(() =>
@@ -114,6 +115,23 @@ public partial class HistoryWindow : Window
             {
                 Grid.SelectedIndex = 0;
                 Grid.ScrollIntoView(_rows[0]);
+            }
+            UpdateState();
+        });
+
+    /// <summary>入力待ちだった行の入力先を、決まった内容に差し替える。選んでいる行は選んだままにする。</summary>
+    private void OnHistoryChanged() =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            var latest = _controller.History.ToDictionary(r => r.Id);
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                if (!latest.TryGetValue(_rows[i].Id, out var record)) continue;
+                var row = ToRow(record);
+                if (row == _rows[i]) continue;
+                bool selected = Grid.SelectedIndex == i;
+                _rows[i] = row;
+                if (selected) Grid.SelectedIndex = i;
             }
             UpdateState();
         });
@@ -198,7 +216,7 @@ public partial class HistoryWindow : Window
     private async void Reinject_Click(object sender, RoutedEventArgs e)
     {
         if (Selected is not { } row) return;
-        if (!await _controller.ReinjectAsync(row.Text))
+        if (!await _controller.ReinjectAsync(row.Text, row.Id))
         {
             ToastWindow.Show("入力できませんでした（入力先のウィンドウか入力欄が見つかりません）。［コピー］して貼り付けてください。", ToastKind.Warning);
         }
@@ -206,20 +224,20 @@ public partial class HistoryWindow : Window
 
     private void Copy_Click(object sender, RoutedEventArgs e)
     {
-        if (Selected is { } row) CopyText(row.Text);
+        if (Selected is not { } row || !CopyText(row.Text)) return;
+        // コピーして自分で貼るつもりなので、後から自動で入らないようにする
+        _controller.TakeOverPending(row.Id);
     }
 
-    private static void CopyText(string text)
+    private static bool CopyText(string text)
     {
-        try
+        if (ClipboardText.TrySet(text) is { } reason)
         {
-            Clipboard.SetDataObject(text, true);
-            ToastWindow.Show("コピーしました。");
+            ToastWindow.Show($"コピーできませんでした。{reason}", ToastKind.Error);
+            return false;
         }
-        catch (Exception ex)
-        {
-            ToastWindow.Show($"コピーできませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
-        }
+        ToastWindow.Show("コピーしました。");
+        return true;
     }
 
     private void Register_Click(object sender, RoutedEventArgs e)
@@ -240,6 +258,7 @@ public partial class HistoryWindow : Window
     {
         _controller.HistoryAdded -= OnHistoryAdded;
         _controller.HistoryCleared -= OnHistoryCleared;
+        _controller.HistoryChanged -= OnHistoryChanged;
         _controller.UndoneChanged -= OnUndoneChanged;
     }
 }

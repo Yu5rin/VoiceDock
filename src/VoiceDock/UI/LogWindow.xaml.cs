@@ -255,21 +255,17 @@ public partial class LogWindow : Window
             return;
         }
 
-        try
+        if (ClipboardText.TrySet(string.Join(Environment.NewLine, items)) is { } reason)
         {
-            Clipboard.SetDataObject(string.Join(Environment.NewLine, items), true);
-            var message = hasSelection
-                ? $"{items.Count} 行をコピーしました。"
-                : $"表示中の {items.Count} 行をコピーしました。";
-            if (excluded > 0) message += "話した内容は除きました。";
-            else if (items.Any(x => x.Level == LogLevel.Recognition)) message += "話した内容が含まれています。";
-            ToastWindow.Show(message);
+            ToastWindow.Show($"コピーできませんでした。{reason}", ToastKind.Error);
+            return;
         }
-        catch (Exception ex)
-        {
-            _log.Error($"ログのコピーに失敗しました: {ex}");
-            ToastWindow.Show($"コピーできませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
-        }
+        var message = hasSelection
+            ? $"{items.Count} 行をコピーしました。"
+            : $"表示中の {items.Count} 行をコピーしました。";
+        if (excluded > 0) message += "話した内容は除きました。";
+        else if (items.Any(x => x.Level == LogLevel.Recognition)) message += "話した内容が含まれています。";
+        ToastWindow.Show(message);
     }
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)

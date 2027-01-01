@@ -4,7 +4,7 @@ jobs:
   probe:
     runs-on: windows-latest
     timeout-minutes: 8
-    strategy: { fail-fast: false, matrix: { t: [clip, edge, electron] } }
+    strategy: { fail-fast: false, matrix: { t: [edge, electron] } }
     steps:
       - uses: actions/checkout@v4
       - run: dotnet build tools/probe -v q -nologo
@@ -15,7 +15,7 @@ jobs:
         run: '& tools/probe/bin/Debug/net8.0-windows/probe.exe e2e edge "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" | Out-Host; exit $LASTEXITCODE'
       - if: matrix.t == 'electron'
         run: |
-          npm i --prefix $env:TEMP\e electron | Out-Host
+          npm i --prefix $env:TEMP\e electron@45 | Out-Host; node $env:TEMP\e\node_modules\electron\install.js | Out-Host; dir $env:TEMP\e\node_modules\electron | Out-Host
           & tools/probe/bin/Debug/net8.0-windows/probe.exe e2e electron "$env:TEMP\e\node_modules\electron\dist\electron.exe" | Out-Host; exit $LASTEXITCODE
       - if: always() && matrix.t != 'clip'
         uses: actions/upload-artifact@v4

@@ -35,7 +35,7 @@ static class P {
   Console.OutputEncoding=Encoding.UTF8;
   if(a[0]=="clip"){Clip(int.Parse(a[1]));return 0;}
   var app=new VoiceDock.App();app.InitializeComponent();
-  Dispatcher.CurrentDispatcher.BeginInvoke(async()=>{try{await E2E(a);}catch(Exception x){Console.WriteLine("RESULT NG EX "+x);fail++;}Environment.Exit(fail);});
+  Dispatcher.CurrentDispatcher.BeginInvoke(async()=>{try{await E2E(a);}catch(Exception x){Console.WriteLine("RESULT NG EX "+x);fail++;}foreach(var n in new[]{"msedge","electron","notepad"})foreach(var q in Process.GetProcessesByName(n))try{q.Kill();}catch{} Environment.Exit(fail);});
   Dispatcher.Run();return 0;}
  static async Task E2E(string[] a){
   var html=Path.Combine(Path.GetTempPath(),"p.html");

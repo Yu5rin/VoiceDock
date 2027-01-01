@@ -82,16 +82,7 @@ public static class TextInjector
             var heldModifiers = ReleaseHeldModifiers();
             try
             {
-                const int chunkSize = 512;
-                for (int offset = 0; offset < array.Length; offset += chunkSize)
-                {
-                    int n = Math.Min(chunkSize, array.Length - offset);
-                    var chunk = new INPUT[n];
-                    Array.Copy(array, offset, chunk, 0, n);
-                    if (SendInput((uint)n, chunk, Marshal.SizeOf<INPUT>()) != n)
-                        return false;
-                }
-                return true;
+                return SendAll(array);
             }
             finally
             {
@@ -148,7 +139,7 @@ public static class TextInjector
             backup = _pendingClipboardBackup;
             _clipboardRestoreGeneration++;
         }
-        List<ushort>? heldModifiers = null;
+        IReadOnlyList<ushort>? heldModifiers = null;
         try
         {
             System.Windows.Clipboard.SetDataObject(text, true);
@@ -164,7 +155,7 @@ public static class TextInjector
                 MakeKeyInput(VK_V, keyUp: true),
                 MakeKeyInput(VK_CONTROL, keyUp: true),
             };
-            bool ok = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
+            bool ok = SendAll(inputs);
 
             // 貼り付け処理がクリップボードを読み終えるのを待ってから復元する
             if (backup != null) RestoreClipboardLater(backup);
@@ -260,7 +251,8 @@ public static class TextInjector
             {
                 wVk = vk,
                 wScan = 0,
-                dwFlags = keyUp ? KEYEVENTF_KEYUP : 0,
+                dwFlags = (keyUp ? KEYEVENTF_KEYUP : 0) |
+                          (HeldModifierKeys.NeedsExtendedFlag(vk) ? KEYEVENTF_EXTENDEDKEY : 0),
                 time = 0,
                 dwExtraInfo = IntPtr.Zero,
             }
@@ -289,12 +281,44 @@ public static class TextInjector
     private const ushort VK_SHIFT = 0x10;
     private const ushort VK_MENU = 0x12;   // Alt
     private const ushort VK_RETURN = 0x0D;
-    private const ushort VK_LWIN = 0x5B;
-    private const ushort VK_RWIN = 0x5C;
 
-    /// <summary>入力の邪魔になる修飾キー。押しっぱなし方式ではホットキーを握ったまま送出されるため。</summary>
-    private static readonly ushort[] ModifierKeysToRelease =
-        { VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN };
+    /// <summary>
+    /// すべてのキーイベントを送る。一括で送ってイベント間への割り込みを防ぐ（大きすぎる場合は分割）。
+    /// 途中までしか送れなかったときは、押したまま残ったキー（Ctrl+V の Ctrl など）を離してから false を返す。
+    /// </summary>
+    private static bool SendAll(INPUT[] inputs)
+    {
+        const int chunkSize = 512;
+        for (int offset = 0; offset < inputs.Length; offset += chunkSize)
+        {
+            int count = Math.Min(chunkSize, inputs.Length - offset);
+            int sent = SendRaw(inputs[offset..(offset + count)]);
+            if (sent == count) continue;
+
+            // 文字のイベント (wVk = 0) は修飾キーではないので対象にしない
+            var keys = inputs.Take(offset + sent).Where(i => i.U.ki.wVk != 0)
+                .Select(i => new KeyEvent(i.U.ki.wVk, (i.U.ki.dwFlags & KEYEVENTF_KEYUP) != 0)).ToList();
+            SendKeys(HeldModifierKeys.KeysLeftDown(keys, keys.Count));
+            return false;
+        }
+        return true;
+    }
+
+    private static int SendRaw(INPUT[] inputs) =>
+        inputs.Length == 0 ? 0 : (int)SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+
+    private static int SendKeys(IReadOnlyList<KeyEvent> keys) =>
+        SendRaw(keys.Select(k => MakeKeyInput(k.Vk, k.KeyUp)).ToArray());
+
+    /// <summary>離したことにした修飾キーと、押し直した修飾キーの管理。SendLock の中で使うこと。</summary>
+    private static readonly HeldModifierKeys HeldModifiers =
+        new(vk => (GetAsyncKeyState(vk) & 0x8000) != 0, SendKeys);
+
+    /// <summary>
+    /// 押しっぱなし方式で、録音キーがまだ押されているか（<see cref="HotkeyManager.IsRecordKeyHeld"/>）。
+    /// 未設定なら押されていないとみなし、修飾キーは押し直さない。
+    /// </summary>
+    public static Func<bool>? IsRecordKeyHeld { get; set; }
 
     /// <summary>
     /// 利用者が物理的に押している修飾キーを、一時的に「離した」ことにする。
@@ -304,35 +328,30 @@ public static class TextInjector
     /// として解釈してしまい、文字が入らなかったり別の動作をしたりする。
     /// </summary>
     /// <returns>解除したキーの一覧（あとで押し直すために使う）。</returns>
-    private static List<ushort> ReleaseHeldModifiers()
-    {
-        var released = new List<ushort>();
-        foreach (var vk in ModifierKeysToRelease)
-        {
-            // 最上位ビットが立っていれば、そのキーは今押されている
-            if ((GetAsyncKeyState(vk) & 0x8000) == 0) continue;
-            released.Add(vk);
-        }
-        if (released.Count == 0) return released;
-
-        var inputs = released.Select(vk => MakeKeyInput(vk, keyUp: true)).ToArray();
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-        return released;
-    }
+    private static IReadOnlyList<ushort> ReleaseHeldModifiers() => HeldModifiers.Release();
 
     /// <summary>
-    /// 解除した修飾キーを押し直す。
+    /// 押しっぱなし方式で録音キーがまだ押されているときだけ、解除した修飾キーを押し直す。
     ///
-    /// 「離した」ことにした後は、キーの状態を読んでも「離れている」としか返らない（こちらが送った
-    /// 「離した」が反映されるため）。以前は状態を読んで押されていれば戻す、としていたため、
-    /// 実際には一度も戻らず、押しっぱなし方式でホットキーを握ったまま話すと、Ctrl などが
-    /// 離れた扱いのままになっていた。解除から押し直しまでは数ミリ秒なので、そのまま押し直す。
+    /// 押し直さないと、録音キーを握ったまま話している間に Ctrl などが離れた扱いになり、
+    /// Ctrl+Space の Space の連打がそのまま入力されてしまう。
+    /// 一方、解除してから押し直すまでの間に利用者が指を離すと、「押した」だけが残り、Ctrl が
+    /// 押されたままになる。解除した後はキーの状態を読んでも「離れている」としか返らず（こちらが
+    /// 送った「離した」が反映されるため）、指が残っているかは分からない。
+    /// そこで、こちらが触っていない録音キーの状態で決め、押し直した分は録音キーが離れたときに
+    /// <see cref="ReleaseRepressedModifiers"/> で必ず離す。
+    /// 押すたびに切り替える方式では、離れるのを見張っていないので押し直さない。
     /// </summary>
-    private static void RestoreHeldModifiers(List<ushort> released)
+    private static void RestoreHeldModifiers(IReadOnlyList<ushort> released) =>
+        HeldModifiers.Restore(released, IsRecordKeyHeld?.Invoke() == true);
+
+    /// <summary>
+    /// 押し直した修飾キーの「離した」を送る。録音キーが離れたとき・見張りをやめるときに呼ぶ。
+    /// </summary>
+    /// <returns>残りが無ければ true。送れなかったら false（もう一度呼べば送り直す）。</returns>
+    public static bool ReleaseRepressedModifiers()
     {
-        if (released.Count == 0) return;
-        var inputs = released.Select(vk => MakeKeyInput(vk, keyUp: false)).ToArray();
-        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
+        lock (SendLock) return HeldModifiers.ReleaseRepressed();
     }
 
     /// <summary>
@@ -394,18 +413,7 @@ public static class TextInjector
             var heldModifiers = ReleaseHeldModifiers();
             try
             {
-                // 一括送信でイベント間への割り込みを防ぐ（大きすぎる場合は分割）
-                const int chunkSize = 512;
-                var array = inputs.ToArray();
-                for (int offset = 0; offset < array.Length; offset += chunkSize)
-                {
-                    int count = Math.Min(chunkSize, array.Length - offset);
-                    var chunk = new INPUT[count];
-                    Array.Copy(array, offset, chunk, 0, count);
-                    if (SendInput((uint)count, chunk, Marshal.SizeOf<INPUT>()) != count)
-                        return false;
-                }
-                return true;
+                return SendAll(inputs.ToArray());
             }
             finally
             {
@@ -442,8 +450,7 @@ public static class TextInjector
                 inputs.Add(MakeKeyInput(key.VirtualKey, keyUp: true));
                 for (int i = modifiers.Count - 1; i >= 0; i--) inputs.Add(MakeKeyInput(modifiers[i], keyUp: true));
 
-                var array = inputs.ToArray();
-                return SendInput((uint)array.Length, array, Marshal.SizeOf<INPUT>()) == array.Length;
+                return SendAll(inputs.ToArray());
             }
             finally
             {
@@ -539,6 +546,7 @@ public static class TextInjector
 
     private const int INPUT_KEYBOARD = 1;
     private const uint KEYEVENTF_KEYUP = 0x0002;
+    private const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
     private const uint KEYEVENTF_UNICODE = 0x0004;
 
     [StructLayout(LayoutKind.Sequential)]

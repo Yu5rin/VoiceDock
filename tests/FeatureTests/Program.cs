@@ -265,6 +265,84 @@ var bak = Path.Combine(home, "backup.json");
 new BackupService(settings, dict, snip, log).Save(bak);
 Check("バックアップを保存・読み込みできる", File.Exists(bak) && BackupService.Load(bak).Dictionary.Count == 2);
 
+// ── 文字を送る間の修飾キー（離したことにする・押し直す）──
+{
+    const ushort LCtrl = HeldModifierKeys.LCtrl, RCtrl = HeldModifierKeys.RCtrl, LShift = HeldModifierKeys.LShift, RAlt = HeldModifierKeys.RAlt;
+    // 送ったキーが状態に反映される、Windows の GetAsyncKeyState と同じ動きの見せかけのキーボード
+    (HeldModifierKeys Keys, HashSet<ushort> Down, List<string> Sent, Action<int> Limit) Keyboard(params ushort[] held)
+    {
+        var down = new HashSet<ushort>(held); var sent = new List<string>(); int limit = int.MaxValue;
+        int Send(IReadOnlyList<KeyEvent> events)
+        {
+            int n = Math.Min(events.Count, limit);
+            foreach (var e in events.Take(n))
+            {
+                sent.Add($"{e.Vk:X2}{(e.KeyUp ? "↑" : "↓")}");
+                if (e.KeyUp) down.Remove(e.Vk); else down.Add(e.Vk);
+            }
+            return n;
+        }
+        return (new HeldModifierKeys(down.Contains, Send), down, sent, n => limit = n);
+    }
+    string Log(List<string> sent) => string.Join(" ", sent);
+
+    var tog = Keyboard(LCtrl);
+    tog.Keys.Restore(tog.Keys.Release(), HeldModifierKeys.ShouldRepress(pushToTalk: false, recordKeyDown: true));
+    Same("修飾キー: 切り替え方式では押し直さない", Log(tog.Sent), "A2↑");
+    Check("修飾キー: 切り替え方式では後で離すものも無い", tog.Keys.ReleaseRepressed() && tog.Sent.Count == 1);
+
+    var p = Keyboard(LCtrl, LShift);
+    p.Keys.Restore(p.Keys.Release(), HeldModifierKeys.ShouldRepress(pushToTalk: true, recordKeyDown: true));
+    Same("修飾キー: 押しっぱなし方式で録音キーが押されていれば、同じ側を押し直す", Log(p.Sent), "A2↑ A0↑ A2↓ A0↓");
+    Check("修飾キー: 録音キーが離れたら離す", p.Keys.ReleaseRepressed() && p.Down.Count == 0, Log(p.Sent));
+    Same("修飾キー: 離したのは押し直した分だけ", Log(p.Sent), "A2↑ A0↑ A2↓ A0↓ A2↑ A0↑");
+    p.Keys.ReleaseRepressed();
+    Check("修飾キー: 二度は離さない", p.Sent.Count == 6, Log(p.Sent));
+
+    var q = Keyboard(LCtrl);
+    q.Keys.Restore(q.Keys.Release(), HeldModifierKeys.ShouldRepress(pushToTalk: true, recordKeyDown: false));
+    Same("修飾キー: 押しっぱなし方式でも録音キーが離れていれば押し直さない", Log(q.Sent), "A2↑");
+
+    var r = Keyboard(RCtrl, RAlt);
+    r.Keys.Restore(r.Keys.Release(), true); r.Keys.ReleaseRepressed();
+    Same("修飾キー: 右は右のまま扱う（左の「押した」を送らない）", Log(r.Sent), "A3↑ A5↑ A3↓ A5↓ A3↑ A5↑");
+    Check("修飾キー: 右側のキーだけ拡張キーの印を付ける", HeldModifierKeys.NeedsExtendedFlag(RCtrl) && HeldModifierKeys.NeedsExtendedFlag(RAlt) && HeldModifierKeys.NeedsExtendedFlag(HeldModifierKeys.RShift)
+        && !HeldModifierKeys.NeedsExtendedFlag(LCtrl) && !HeldModifierKeys.NeedsExtendedFlag(LShift));
+
+    // 押し直した後に録音キーが離れ、「離した」を送る前に次の文章が届いたとき
+    var s2 = Keyboard(LCtrl);
+    s2.Keys.Restore(s2.Keys.Release(), true);
+    s2.Keys.Restore(s2.Keys.Release(), false);
+    Check("修飾キー: 続けて送っても押されたまま残らない", s2.Keys.ReleaseRepressed() && s2.Down.Count == 0, Log(s2.Sent));
+    Same("修飾キー: 続けて送っても余分な「離した」を送らない", Log(s2.Sent), "A2↑ A2↓ A2↑");
+
+    var g = Keyboard(LCtrl);
+    g.Keys.Restore(g.Keys.Release(), true);
+    g.Limit(0);
+    g.Keys.Restore(g.Keys.Release(), false);
+    g.Limit(9);
+    Check("修飾キー: 次の文章のときに離せなくても、後で必ず離す", g.Keys.ReleaseRepressed() && g.Down.Count == 0, Log(g.Sent));
+
+    var f = Keyboard(LCtrl, LShift);
+    f.Keys.Restore(f.Keys.Release(), true);
+    f.Limit(0);
+    Check("修飾キー: 離せなかったら覚えておく", !f.Keys.ReleaseRepressed() && f.Down.Count == 2);
+    f.Limit(1);
+    Check("修飾キー: 一部だけ離せたら残りを覚えておく", !f.Keys.ReleaseRepressed() && f.Down.SetEquals(new[] { LShift }));
+    f.Limit(9);
+    Check("修飾キー: 次に呼べば残りを離す", f.Keys.ReleaseRepressed() && f.Down.Count == 0);
+
+    var none = Keyboard();
+    none.Keys.Restore(none.Keys.Release(), true);
+    Check("修飾キー: 何も押していなければ何も送らない", none.Keys.ReleaseRepressed() && none.Sent.Count == 0);
+
+    var paste = new KeyEvent[] { new(0x11, false), new(0x56, false), new(0x56, true), new(0x11, true) };
+    string Left(int sent) => string.Join(" ", HeldModifierKeys.KeysLeftDown(paste, sent).Select(e => $"{e.Vk:X2}{(e.KeyUp ? "↑" : "↓")}"));
+    Same("途中までしか送れなければ、押したままのキーを逆順に離す", Left(2), "56↑ 11↑");
+    Same("途中までしか送れなければ、Ctrl だけ残っても離す", Left(3), "11↑");
+    Same("すべて送れたら何も離さない", Left(4), "");
+}
+
 Directory.Delete(home, true);
 Console.WriteLine($"OK {ok} 件 / NG {ng} 件");
 Console.WriteLine(ng == 0 ? "=== すべて合格 ===" : $"=== {ng} 件 失敗 ===");

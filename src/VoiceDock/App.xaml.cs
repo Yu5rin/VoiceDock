@@ -147,8 +147,9 @@ public partial class App : Application
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
-            // ここに来たら終了は避けられない。原因を残し、IME だけは戻しておく
+            // ここに来たら終了は避けられない。原因を残し、IME と、押し直した修飾キーだけは戻しておく
             try { _log?.Error($"予期しないエラーで終了します: {args.ExceptionObject}"); } catch { /* 無視 */ }
+            try { TextInjector.ReleaseRepressedModifiers(); } catch { /* 無視 */ }
             try { TextInjector.RestoreSuppressedIme(); } catch { /* 無視 */ }
         };
     }
@@ -397,6 +398,7 @@ public partial class App : Application
         {
             PushToTalk = _settings.Current.HotkeyMode == HotkeyMode.PushToTalk,
         };
+        TextInjector.IsRecordKeyHeld = () => _hotkey?.IsRecordKeyHeld == true;
         _hotkey.HotkeyPressed += () =>
         {
             if (_hotkey!.PushToTalk) _controller!.BeginPushToTalk();

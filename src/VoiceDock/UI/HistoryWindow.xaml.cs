@@ -211,15 +211,10 @@ public partial class HistoryWindow : Window
 
     private static void CopyText(string text)
     {
-        try
-        {
-            Clipboard.SetDataObject(text, true);
+        if (ClipboardText.TrySet(text) is { } reason)
+            ToastWindow.Show($"コピーできませんでした。{reason}", ToastKind.Error);
+        else
             ToastWindow.Show("コピーしました。");
-        }
-        catch (Exception ex)
-        {
-            ToastWindow.Show($"コピーできませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
-        }
     }
 
     private void Register_Click(object sender, RoutedEventArgs e)

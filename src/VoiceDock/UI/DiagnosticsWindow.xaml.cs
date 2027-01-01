@@ -423,15 +423,10 @@ public partial class DiagnosticsWindow : Window
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (profile.Length > 0)
             text = text.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-        try
-        {
-            Clipboard.SetDataObject(text, true);
+        if (ClipboardText.TrySet(text) is { } reason)
+            ToastWindow.Show($"コピーできませんでした。{reason}", ToastKind.Error);
+        else
             ToastWindow.Show("動作チェックの結果をコピーしました。マイクの名前が含まれるので、人に送る前にご確認ください。");
-        }
-        catch (Exception ex)
-        {
-            ToastWindow.Show($"コピーできませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
-        }
     }
 
     private void ShowLog_Click(object sender, RoutedEventArgs e) => _showLog();

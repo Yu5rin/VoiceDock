@@ -151,7 +151,12 @@ public static class TextInjector
         List<ushort>? heldModifiers = null;
         try
         {
-            System.Windows.Clipboard.SetDataObject(text, true);
+            // 入らないまま Ctrl+V を送ると、前からあった中身が貼り付いてしまう
+            if (ClipboardText.TrySet(text) != null)
+            {
+                if (backup != null) RestoreClipboardLater(backup);
+                return false;
+            }
 
             // ホットキーを握ったままだと Ctrl+Shift+V 等になってしまうため、いったん離す
             heldModifiers = ReleaseHeldModifiers();

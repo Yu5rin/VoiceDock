@@ -191,6 +191,7 @@ public partial class App : Application
         AppPaths.EnsureDirectories();
 
         _log = new LogService();
+        ClipboardText.Log = _log;
         _log.CleanupOldLogs();
         _log.Info("VoiceDock を起動しました");
         _log.Info($"保存先: {AppPaths.Root}" + (AppPaths.IsPortable ? "" : "（exe の場所に書き込めないため）"));

@@ -306,8 +306,8 @@ Check("バックアップを保存・読み込みできる", File.Exists(bak) &&
     var r = Keyboard(RCtrl, RAlt);
     r.Keys.Restore(r.Keys.Release(), true); r.Keys.ReleaseRepressed();
     Same("修飾キー: 右は右のまま扱う（左の「押した」を送らない）", Log(r.Sent), "A3↑ A5↑ A3↓ A5↓ A3↑ A5↑");
-    Check("修飾キー: 右 Ctrl・右 Alt だけ拡張キーの印を付ける", HeldModifierKeys.NeedsExtendedFlag(RCtrl) && HeldModifierKeys.NeedsExtendedFlag(RAlt)
-        && !HeldModifierKeys.NeedsExtendedFlag(LCtrl) && !HeldModifierKeys.NeedsExtendedFlag(HeldModifierKeys.RShift));
+    Check("修飾キー: 右側のキーだけ拡張キーの印を付ける", HeldModifierKeys.NeedsExtendedFlag(RCtrl) && HeldModifierKeys.NeedsExtendedFlag(RAlt) && HeldModifierKeys.NeedsExtendedFlag(HeldModifierKeys.RShift)
+        && !HeldModifierKeys.NeedsExtendedFlag(LCtrl) && !HeldModifierKeys.NeedsExtendedFlag(LShift));
 
     // 押し直した後に録音キーが離れ、「離した」を送る前に次の文章が届いたとき
     var s2 = Keyboard(LCtrl);

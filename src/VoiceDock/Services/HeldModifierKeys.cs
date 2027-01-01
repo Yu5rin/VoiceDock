@@ -23,8 +23,11 @@ public sealed class HeldModifierKeys(Func<ushort, bool> isDown, Func<IReadOnlyLi
     /// <summary>押し直したまま、まだ「離した」を送っていないキー。</summary>
     private readonly List<ushort> _repressed = new();
 
-    /// <summary>KEYEVENTF_EXTENDEDKEY を付けないと左のキーとして扱われるキーか。</summary>
-    public static bool NeedsExtendedFlag(ushort vk) => vk is RCtrl or RAlt;
+    /// <summary>
+    /// KEYEVENTF_EXTENDEDKEY を付けないと左のキーとして扱われるキーか。
+    /// 右 Shift も、印が無いと左として扱われるとされている（AutoHotkey も付けて送っている）。
+    /// </summary>
+    public static bool NeedsExtendedFlag(ushort vk) => vk is RCtrl or RAlt or RShift;
 
     /// <summary>
     /// 送り終えた後に修飾キーを押し直してよいか。

@@ -16,6 +16,11 @@ public static class FocusProbe
     /// <summary>文字を入れる前に待つ上限。超えたら「分からない」として、これまでどおり送る。</summary>
     private static readonly TimeSpan Limit = TimeSpan.FromMilliseconds(150);
 
+    /// <summary>
+    /// 入力待ちの文章があるときに待つ上限。ブラウザへの初めての問い合わせも待ち、話した順や「送信」が前後しないようにする。
+    /// </summary>
+    private static readonly TimeSpan PatientLimit = TimeSpan.FromMilliseconds(600);
+
     /// <summary>これより長く返らない問い合わせは、相手が固まっているとみなして待たない。</summary>
     private const long StuckMs = 1000;
 
@@ -30,13 +35,13 @@ public static class FocusProbe
     }
 
     /// <summary>調べる。問い合わせ中なら、その答えを待つ。時間内に分からなければ Obtained が false。</summary>
-    public static FocusSnapshot Probe()
+    public static FocusSnapshot Probe(bool patient = false)
     {
         // 自分の画面を調べると、答える側の UI スレッドを自分で止めてしまう
         if (IsSelfForeground()) return default;
         var task = Start(out bool stuck);
         if (stuck) return default;
-        return task.Wait(Limit) ? task.Result : default;
+        return task.Wait(patient ? PatientLimit : Limit) ? task.Result : default;
     }
 
     public static Task<FocusSnapshot> ProbeAsync() =>

@@ -477,7 +477,7 @@ public sealed class RecordingController : IDisposable
             // キー操作の音声コマンド（送信・全選択など）は、文字ではなくキーを送る
             if (processed.Kind == ProcessedKind.Keys && processed.Keys is { } keys)
             {
-                if (_pending.Count > 0 && !IsUnclearField(LookAtFocus(out var focused), focused))
+                if (_pending.Count > 0 && !(IsUnclearField(LookAtFocus(out var focused), focused) && focused.Obtained))
                 {
                     // 文章が入っていないのに「送信」などを行うと、書きかけのまま送ってしまう
                     _log.Info($"入力待ちの文章があるため音声コマンド「{processed.CommandName}」を実行しませんでした");
@@ -553,6 +553,9 @@ public sealed class RecordingController : IDisposable
     /// <summary>この音声入力で、最後に文字を入れられたウィンドウ。</summary>
     private IntPtr _homeWindow;
 
+    /// <summary>最後の文章を、送らずに入力待ちにしたか（取り消しが、どちらを消すかを決めるために見る）。</summary>
+    private bool _pendingIsNewest;
+
     private bool _pendingProbing;
     private long _pendingProbedAtTick;
 
@@ -605,9 +608,9 @@ public sealed class RecordingController : IDisposable
     }
 
     /// <summary>いまのキー入力の行き先が、文字の入る欄かどうかを調べる。</summary>
-    private static FocusVerdict LookAtFocus(out FocusSnapshot focus)
+    private FocusVerdict LookAtFocus(out FocusSnapshot focus)
     {
-        focus = FocusProbe.Probe();
+        focus = FocusProbe.Probe(patient: _pending.Count > 0);
         return TextInjector.HasTextInputFocus() ? FocusClassifier.Classify(focus) : FocusVerdict.NotEditable;
     }
 
@@ -618,6 +621,7 @@ public sealed class RecordingController : IDisposable
     private void Hold(string text, bool isCommand)
     {
         bool first = _pending.Count == 0;
+        _pendingIsNewest = true;
         long id = isCommand ? 0 : AddHistory(text, "", pending: true);
         var dropped = _pending.Add(new PendingItem(text, isCommand, id), DateTime.UtcNow);
         if (dropped.Count > 0) SettleHistory(dropped, "");
@@ -865,6 +869,7 @@ public sealed class RecordingController : IDisposable
         _lastInjectedText = isCommand ? "" : text.Trim();
         _lastTargetWindow = window;
         _homeWindow = window;
+        _pendingIsNewest = false;
         LastTargetApp = app;
         LastUsedUtc = DateTime.UtcNow;
         return app;
@@ -925,8 +930,8 @@ public sealed class RecordingController : IDisposable
         {
             if (!_settings.Current.UndoEnabled) return;
 
-            // まだ入れていない文章があれば、そちらが「直前の入力」
-            if (_pending.Count > 0)
+            // 最後に話した文章がまだ入力待ちなら、そちらが「直前の入力」
+            if (_pending.Count > 0 && (_pendingIsNewest || _lastInjectedLength == 0))
             {
                 UndoPending(reason);
                 return;

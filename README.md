@@ -176,7 +176,7 @@ node tests/RecognizerPage/test.js
 
 2 つ目は認識用ページ（つながり直し・マイクの選択）のテストで、Node.js が必要です。
 
-GitHub Actions（`.github/workflows/build.yml`）でも同じ手順でビルドし、アーティファクトとして exe を取得できます。GitHub Release は Actions の「Run workflow」から作成できます（Actions の無料枠を無駄に消費しないよう、タグ push では起動しません）。
+GitHub Actions（`.github/workflows/build.yml`）でも同じ手順でビルドし、アーティファクトとして exe を取得できます。`v` で始まるタグを push すると、GitHub Release を下書きで作成します。
 
 ## 実装メモ・既知の制限
 

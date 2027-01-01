@@ -1,28 +1,24 @@
-# Windows 向け単一 exe のビルド検証・アーティファクト生成、および手動実行によるリリース
+# Windows 向け単一 exe のビルド検証・アーティファクト生成、およびタグの push によるリリース
 #
-# Actions の無料枠を無駄に消費しないよう、次の方針にしている:
-#   - タグ push では起動しない（手動でタグを作ってリリースする場合に自動実行させないため）
-#   - リリースは「Run workflow」からの手動実行のみ
-#   - ドキュメントのみの変更ではビルドしない
+#   - ブランチの push と PR ではビルドだけを行う（ドキュメントのみの変更ではビルドしない）
+#   - v で始まるタグを push すると、リリースを下書きで作る（公開は人が行う）
 name: build
 
 on:
   push:
     branches: ["**"]
+    tags: ["v*"]
     paths-ignore:
       - "**.md"
       - "tools/**"
       - ".gitignore"
   pull_request:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "リリースするバージョンタグ (例: v0.6.0)。Release を作成します"
-        required: true
-        default: "v0.6.0"
 
 jobs:
   build:
+    # タグの push では release だけを動かす（同じビルドを 2 回しない）
+    if: "!startsWith(github.ref, 'refs/tags/')"
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,19 +53,25 @@ jobs:
           path: publish/VoiceDock.exe
           retention-days: 3
 
-  # 手動実行 (Run workflow) 時のみ、単一 exe をビルドして GitHub Release を作成・添付する
+  # タグの push 時のみ、単一 exe をビルドして GitHub Release を下書きで作成・添付する
   release:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
 
-      - name: リリースするバージョンタグの決定
+      # タグと版がずれたまま配ると、更新したあとも同じ版を案内し続けるので止める
+      - name: タグと版が一致するか確かめる
         id: ver
-        shell: bash
-        run: echo "tag=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          [xml]$proj = Get-Content src/VoiceDock/VoiceDock.csproj -Raw -Encoding utf8
+          $version = "$($proj.Project.PropertyGroup.Version)".Trim()
+          if ($tag -ne "v$version") { throw "タグ $tag と csproj の版 $version が一致しません" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
 
       - name: .NET SDK のセットアップ
         uses: actions/setup-dotnet@v4

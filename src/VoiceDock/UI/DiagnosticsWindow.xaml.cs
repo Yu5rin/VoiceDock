@@ -207,11 +207,24 @@ public partial class DiagnosticsWindow : Window
             target.HigherPrivilege switch { true => false, false => true, null => null });
 
         bool hasFocus = TextInjector.HasTextInputFocus();
-        // 分かるのはキー入力の行き先があることだけで、文字の入る欄かどうかは確かめられない
+        var focus = FocusProbe.Probe();
+        var verdict = hasFocus ? FocusClassifier.Classify(focus) : FocusVerdict.NotEditable;
         AddRow(ProbePanel, _probeReport, "入力欄",
-            hasFocus ? "キー入力の行き先はあります（文字を入力できる欄かどうかは確認できません）"
-                     : "見つかりません（文字を入力できる欄をクリックしてから試してください）",
-            hasFocus ? null : false);
+            verdict switch
+            {
+                FocusVerdict.Editable => "文字を入力できる欄です",
+                FocusVerdict.Password => "パスワードの欄です",
+                FocusVerdict.NotEditable => "見つかりません（文字を入力できる欄をクリックしてから試してください）",
+                _ => "キー入力の行き先はあります（文字を入力できる欄かどうかは確認できません）",
+            },
+            verdict switch { FocusVerdict.Editable => true, FocusVerdict.NotEditable => false, _ => null });
+        // 見分けを誤ったときに原因を調べられるよう、もとの答えも残す
+        AddRow(ProbePanel, _probeReport, "欄の種類",
+            focus.Obtained
+                ? $"{focus.ControlType} / {(focus.FrameworkId.Length > 0 ? focus.FrameworkId : "不明")}" +
+                  $"（値: {(!focus.HasValue ? "なし" : focus.ValueReadOnly ? "読み取り専用" : "書き換え可")}、" +
+                  $"文字の情報: {(focus.HasText ? "あり" : "なし")}、{focus.ElapsedMs} ミリ秒）"
+                : "取得できませんでした", null);
 
         bool methodOverride = app.Length > 0 && s.AppInputMethods.ContainsKey(app);
         AddRow(ProbePanel, _probeReport, "文字の入れ方",
@@ -423,15 +436,10 @@ public partial class DiagnosticsWindow : Window
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (profile.Length > 0)
             text = text.Replace(profile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-        try
-        {
-            Clipboard.SetDataObject(text, true);
+        if (ClipboardText.TrySet(text) is { } reason)
+            ToastWindow.Show($"コピーできませんでした。{reason}", ToastKind.Error);
+        else
             ToastWindow.Show("動作チェックの結果をコピーしました。マイクの名前が含まれるので、人に送る前にご確認ください。");
-        }
-        catch (Exception ex)
-        {
-            ToastWindow.Show($"コピーできませんでした。{UserMessage.Describe(ex)}", ToastKind.Error);
-        }
     }
 
     private void ShowLog_Click(object sender, RoutedEventArgs e) => _showLog();

@@ -77,14 +77,7 @@ public partial class OverlayWindow : Window
         _holdTimer.Tick += (_, _) =>
         {
             _holdTimer.Stop();
-            if (!_listening)
-            {
-                HideOverlay();
-                return;
-            }
-            // 音声入力中のお知らせは、片付けて元の表示に戻る
-            SetNoticeLayout(false);
-            SetStatus("");
+            ReturnToNormal();
         };
 
         SourceInitialized += (_, _) => ApplyClickThroughStyles();
@@ -126,7 +119,7 @@ public partial class OverlayWindow : Window
         }
         _hasPartial = false;
         if (_noticing) return;
-        if (_finishing) HideOverlay();
+        if (_finishing || (_pendingNotice != null && !_preparing)) ReturnToNormal();
         else if (!_preparing) PartialTextBlock.Text = "";
     }
 
@@ -148,12 +141,54 @@ public partial class OverlayWindow : Window
         SetStatus("準備中…");
         Appear();
         _renderTimer.Start();
+        if (_pendingNotice != null) ReturnToNormal();
+    }
+
+    /// <summary>入力待ちの案内。null なら出さない。</summary>
+    private string? _pendingNotice;
+
+    /// <summary>
+    /// 入力待ちの案内を出す・片付ける。時間では消えず、音声入力を止めた後も残る。
+    /// 話している間は認識途中の文字を優先する。UI スレッドで呼ぶこと。
+    /// </summary>
+    public void SetPendingNotice(string? text)
+    {
+        if (_pendingNotice == null && text == null) return;
+        _pendingNotice = text;
+        // ほかのお知らせや、認識途中の文字が出ている間は、それが済んでから出す
+        if (_holdTimer.IsEnabled && _noticing) return;
+        if (_listening && _hasPartial) return;
+        if (_finishing && text == null) return;
+        ReturnToNormal();
+    }
+
+    /// <summary>お知らせなどが済んだ後の表示に戻す。</summary>
+    private void ReturnToNormal()
+    {
+        bool pending = _pendingNotice != null && Position != Models.OverlayPosition.Hidden;
+        if (!_listening && !pending)
+        {
+            HideOverlay();
+            return;
+        }
+        _holdTimer.Stop();
+        _finishing = false;
+        SetNoticeLayout(pending);
+        if (!pending)
+        {
+            SetStatus("");
+            return;
+        }
+        _preparing = false;
+        SetMic(_listening);
+        SetStatus(_pendingNotice!, strong: true);
+        if (!_visible) Appear();
     }
 
     /// <summary>準備中の言葉を、次の操作の案内に差し替える。</summary>
     public void ShowHint(string text)
     {
-        if (!_listening || _hasPartial) return;
+        if (!_listening || _hasPartial || _pendingNotice != null) return;
         _preparing = false;
         SetStatus(text);
     }
@@ -163,7 +198,9 @@ public partial class OverlayWindow : Window
     {
         if (!_listening || !_hasPartial)
         {
-            HideOverlay();
+            _listening = false;
+            _renderTimer.Stop();
+            ReturnToNormal();
             return;
         }
         _listening = false;
